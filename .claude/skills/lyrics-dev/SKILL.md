@@ -31,6 +31,8 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
   - 直連剛換歌後 10 秒內，**忽略 Web API 回報的上一首**（它還沒更新）。
   - 歌曲開頭每 2 秒取樣、之後最多每 5 秒（行動網路一直被叫醒會發熱）；快結束時在剩餘時間 +0.3 秒再問一次，換歌才不慢。
   - 429 要遵守 `Retry-After`。
+  - 播放中收到一次「沒有播放」（204）不要馬上停：連續兩次才算（`idleStreak`）。以前單次 204 會讓歌詞停 5 秒再整段跳。
+- 直連連續失敗 3 次後退避（30→60→…最多 300 秒，`failStreak`），回到前景或 ↻ 會重置。實測背景中可能整趟都連不上，每 13 秒重試只是耗電。
 - 不要用 `MPNowPlayingInfoCenter` 讀 Spotify，第三方讀不到。
 
 ## 換句計時

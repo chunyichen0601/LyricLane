@@ -20,6 +20,11 @@ final class SpotifyRemote: NSObject {
     private var appRemote: SPTAppRemote?
     private var refreshTimer: Timer?
     private var lastAttempt = Date.distantPast
+    /// 連續連線失敗次數：失敗越多，隔越久再試（實測背景中可能整趟都連不上，每 13 秒重試只是白白耗電）
+    private var failStreak = 0
+    private var retryInterval: TimeInterval {
+        failStreak < 3 ? 10 : min(300, 30 * pow(2, Double(failStreak - 3)))
+    }
 
     var isConnected: Bool { appRemote?.isConnected == true }
 
@@ -44,8 +49,8 @@ final class SpotifyRemote: NSObject {
             setStatus(.failed("連線逾時"))
             DiagLog.log("直連：連線逾時（15 秒）")
         }
-        // 失敗後至少隔 10 秒再試，避免一直重連
-        guard Date().timeIntervalSince(lastAttempt) > 10 else { return }
+        // 失敗後隔一段時間再試：前 3 次 10 秒，之後 30、60、120… 最多 5 分鐘
+        guard Date().timeIntervalSince(lastAttempt) > retryInterval else { return }
         lastAttempt = Date()
 
         let config = SPTConfiguration(clientID: clientID, redirectURL: URL(string: SpotifyAuth.redirectURI)!)
@@ -54,13 +59,14 @@ final class SpotifyRemote: NSObject {
         remote.delegate = self
         appRemote = remote
         setStatus(.connecting)
-        DiagLog.log("直連：嘗試連線 Spotify")
+        if failStreak < 3 { DiagLog.log("直連：嘗試連線 Spotify") }
         remote.connect()
     }
 
     /// 重新同步時呼叫：取消「失敗後 10 秒內不重試」的限制
     func resetBackoff() {
         lastAttempt = .distantPast
+        failStreak = 0
     }
 
     func disconnect() {
@@ -115,6 +121,7 @@ final class SpotifyRemote: NSObject {
     fileprivate func didConnect(_ remote: SPTAppRemote) {
         guard remote === appRemote else { return } // 過期的連線
         DiagLog.log("直連：已連上")
+        failStreak = 0
         lastEventAt = Date() // 給第一次狀態回來的緩衝時間
         setStatus(.connected)
         remote.playerAPI?.delegate = self
@@ -134,7 +141,17 @@ final class SpotifyRemote: NSObject {
             DiagLog.log("直連：忽略舊連線的通知（\(message)）")
             return
         }
-        DiagLog.log("直連：中斷（\(message)）")
+        if status == .connecting {
+            failStreak += 1
+            if failStreak <= 3 {
+                DiagLog.log("直連：中斷（\(message)）")
+            }
+            if failStreak == 3 {
+                DiagLog.log("直連：連續失敗 3 次，改用網路同步，之後重試間隔逐步拉長到最多 5 分鐘（回到 App 或按 ↻ 會立刻再試）")
+            }
+        } else {
+            DiagLog.log("直連：中斷（\(message)）")
+        }
         refreshTimer?.invalidate()
         refreshTimer = nil
         setStatus(.failed(message))

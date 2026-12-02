@@ -1,6 +1,7 @@
 import ActivityKit
 import Foundation
 import WidgetKit
+import UIKit
 
 /// 核心同步引擎：
 /// 1. 優先用 App Remote 直接向手機上的 Spotify App 取得播放位置（本機、事件推送、幾乎零延遲）
@@ -55,6 +56,8 @@ final class SyncEngine: ObservableObject {
     private var activityIndex = -1
     /// 使用者有開即時動態：被滑掉／超過 8 小時被系統結束後，下次回到前景自動重開
     private var wantsActivity = false
+    /// Web API 連續回報「沒有播放」的次數（播放中第一次不算數）
+    private var idleStreak = 0
     private var prefetchTask: Task<Void, Never>?
     private var lastDiagSummaryAt = Date.distantPast
     /// 上次送給即時動態的歌曲起點（避免整秒來回跳造成多餘的更新）
@@ -87,7 +90,8 @@ final class SyncEngine: ObservableObject {
         remote.onStatusChange = { [weak self] _ in self?.updateSourceLabel() }
         activity.onEnded = { [weak self] in
             self?.activityRunning = false
-            DiagLog.log("即時動態已結束（被滑掉或到了系統時間上限），下次打開 App 會自動重開")
+            let bg = UIApplication.shared.applicationState != .active
+            DiagLog.log("即時動態已結束（被滑掉或系統收掉\(bg ? "，App 在背景" : "")）：在 CarPlay 小工具按 ↻ 或打開 App 會重開")
         }
     }
 
@@ -99,6 +103,7 @@ final class SyncEngine: ObservableObject {
 
     func appBecameActive() {
         guard auth.isLoggedIn else { return }
+        remote.resetBackoff() // 回到前景：直連立刻再試一次
         start() // 背景同步一律開著（CarPlay 小工具靠它更新）
         // 之前被 CarPlay 自動化從背景叫起來、定位沒生效的話，趁在前景重開
         LocationKeepAlive.shared.ensureRunning()
@@ -200,7 +205,9 @@ final class SyncEngine: ObservableObject {
         DiagLog.log("手動重新同步")
         resyncPhase = .working
         status = "重新同步中…"
-        let keepActivity = activityRunning || activity.isActive
+        // 用 wantsActivity：即時動態被系統收掉後 activityRunning 已經是 false，
+        // 以前在 CarPlay 按 ↻ 不會重開；↻ 是 LiveActivityIntent，背景也能開新的
+        let keepActivity = wantsActivity || activityRunning || activity.isActive
 
         // 1. 停掉所有進行中的工作
         lyricsTask?.cancel()
@@ -317,9 +324,9 @@ final class SyncEngine: ObservableObject {
 
         do {
             guard let snap = try await client.currentlyPlaying() else {
-                handleIdle()
-                return 5
+                return handleIdle()
             }
+            idleStreak = 0
             if remote.isConnected { return 5 } // 剛好連上了，以 App Remote 為準
             ingest(snap, trusted: false)
             status = snap.isPlaying ? "同步中" : "已暫停"
@@ -367,7 +374,15 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    private func handleIdle() {
+    private func handleIdle() -> Double {
+        // Web API 偶爾會在播放中回一次「沒有播放」（換訊號、Spotify Connect 交接）。
+        // 以前一收到就把歌詞停住，5 秒後再整段往前跳（紀錄裡「沒有播放」→「誤差 +5000 ms」），
+        // 看起來就是卡住再跳句。現在播放中要連續兩次才算真的停了，第一次只是 2 秒後再問。
+        if playing, idleStreak == 0 {
+            idleStreak = 1
+            return 2
+        }
+        idleStreak += 1
         if status != "目前沒有播放" { DiagLog.log("Spotify 目前沒有播放") }
         status = "目前沒有播放"
         if playing {
@@ -378,6 +393,7 @@ final class SyncEngine: ObservableObject {
         reschedule()
         publishWidget()
         finishResyncIfNeeded()
+        return 5
     }
 
     /// trusted = true：來自 App Remote（本機，準確）
