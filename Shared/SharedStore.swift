@@ -32,6 +32,10 @@ enum SharedStore {
         var message: String
         /// CarPlay 小工具額外提早的秒數（CarPlay 換時間點本來就會晚一點）
         var lead: Double?
+        /// 上一句／下一句字級、是否顯示上一句（舊版資料沒有，用預設值）
+        var carPrevFontSize: Double?
+        var carNextFontSize: Double?
+        var carShowPrev: Bool?
     }
 
     /// SideStore／AltStore 用免費帳號簽名時會改掉 App Group 名稱，
@@ -86,22 +90,34 @@ enum SharedStore {
     }
 
     private static var drawProbeURL: URL? { containerURL?.appendingPathComponent("drawProbe.json") }
+    private static let probeLock = NSLock()
+    private static var probeCache: DrawProbe?
+    private static var probeWrittenAt = Date.distantPast
+    /// 每次換句，鎖定畫面、動態島、CarPlay 各畫一次；以前每畫一次就讀寫一次檔案。
+    /// 改成記在記憶體，最多 10 秒寫一次檔（每分鐘的診斷摘要夠用了）
+    private static let probeWriteInterval: TimeInterval = 10
 
-    /// 在即時動態畫面的 body 裡呼叫（side effect，只有寫一個小檔案）
+    /// 在即時動態畫面的 body 裡呼叫：記下每個序號「第一次被畫出來」的時間
     @discardableResult
     static func recordDraw(seq: Int, carPlay: Bool) -> Bool {
         guard seq > 0, let url = drawProbeURL else { return false }
-        var p = loadDrawProbe() ?? DrawProbe()
+        probeLock.lock()
+        defer { probeLock.unlock() }
+        var p = probeCache ?? loadDrawProbe() ?? DrawProbe()
+        // 用「不相等」而不是「比較大」：App 重新啟動後序號會從 1 開始
         if carPlay {
-            guard seq > p.carPlaySeq else { return false }
+            guard seq != p.carPlaySeq else { return false }
             p.carPlaySeq = seq
             p.carPlayAt = Date()
         } else {
-            guard seq > p.otherSeq else { return false }
+            guard seq != p.otherSeq else { return false }
             p.otherSeq = seq
             p.otherAt = Date()
         }
-        guard let data = try? JSONEncoder().encode(p) else { return false }
+        probeCache = p
+        guard Date().timeIntervalSince(probeWrittenAt) >= probeWriteInterval,
+              let data = try? JSONEncoder().encode(p) else { return true }
+        probeWrittenAt = Date()
         try? data.write(to: url, options: .atomic)
         return true
     }

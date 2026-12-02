@@ -49,7 +49,7 @@ struct SettingsView: View {
         } header: {
             Text("歌詞")
         } footer: {
-            Text("歌詞比歌聲慢就往兔子調，比歌聲快就往烏龜調。無線 CarPlay 的聲音本身有延遲，通常要往烏龜調一點。歌詞一律顯示繁體中文。")
+            Text("歌詞比歌聲慢就往兔子調，比歌聲快就往烏龜調（CarPlay 小工具「歌詞＋快慢」上的 🐢／🐇 也是調這個）。無線 CarPlay 的聲音本身有延遲，通常要往烏龜調一點。歌詞一律顯示繁體中文。")
         }
     }
 
@@ -62,30 +62,27 @@ struct SettingsView: View {
     @ViewBuilder
     private var carPlaySection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("字體大小")
-                    Spacer()
-                    Text("\(Int(settings.carFontSize)) pt").foregroundStyle(.secondary).monospacedDigit()
-                }
-                Slider(value: $settings.carFontSize, in: 18...36, step: 1) {
-                    Text("字體大小")
-                } minimumValueLabel: {
-                    Image(systemName: "textformat.size.smaller")
-                } maximumValueLabel: {
-                    Image(systemName: "textformat.size.larger")
-                }
+            Toggle("顯示上一句", isOn: $settings.carShowPrev)
+            if settings.carShowPrev {
+                sizeSlider("上一句字級", value: $settings.carPrevFontSize, range: 10...30)
+            }
+            sizeSlider("本句字級", value: $settings.carFontSize, range: 18...40)
+            Toggle("顯示下一句", isOn: $settings.carShowNext)
+            if settings.carShowNext {
+                sizeSlider("下一句字級", value: $settings.carNextFontSize, range: 10...32)
             }
             CarPreview()
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
         } header: {
-            Text("CarPlay 小工具")
+            Text("CarPlay 歌詞外觀")
         } footer: {
             Text("""
-            有三種樣式可以挑：「歌詞」「歌詞＋歌曲」「歌詞＋快慢」。\
-            到 iPhone 設定 › 一般 › CarPlay › 你的車 › 小工具 加入你要的那一個。\
-            字放不下時會自動縮小，不會被切掉。預覽是近似大小，以實際車機為準。
+            同時套用到 CarPlay 上的即時動態（狀態欄）和 CarPlay 小工具，調完馬上生效。\
+            字放不下時會自動縮小，不會被切掉；三行都放大的話本句會被擠小，建議上一句、下一句維持比本句小。\
+            預覽是近似大小，以實際車機為準。
+            小工具有三種樣式：「歌詞」「歌詞＋歌曲」「歌詞＋快慢」，\
+            到 iPhone 設定 › 一般 › CarPlay › 你的車 › 小工具 加入。
             """)
         }
 
@@ -97,7 +94,6 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Toggle("即時動態顯示下一句", isOn: $settings.carShowNext)
             LabeledContent("更頻繁更新") {
                 if ActivityAuthorizationInfo().frequentPushesEnabled {
                     Text("已開啟").foregroundStyle(Theme.accent)
@@ -127,8 +123,25 @@ struct SettingsView: View {
             不想佔用動態島就關閉「自動開啟」，只用 CarPlay 小工具即可。
             「用定位保持背景執行」請保持開啟：iOS 不讓只在背景播音訊的 App 更新即時動態，\
             有定位才行（跟導航 App 一樣）。只用低精度定位、不開 GPS，位置不會儲存或上傳。\
-            定位權限建議選「永遠」，CarPlay 自動化才能在背景啟動。
+            定位權限請選「永遠」：只有「使用 App 期間」的話，CarPlay 自動化在背景啟動時拿不到定位，歌詞會卡住。
             """)
+        }
+    }
+
+    private func sizeSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Int(value.wrappedValue)) pt").foregroundStyle(.secondary).monospacedDigit()
+            }
+            Slider(value: value, in: range, step: 1) {
+                Text(title)
+            } minimumValueLabel: {
+                Image(systemName: "textformat.size.smaller")
+            } maximumValueLabel: {
+                Image(systemName: "textformat.size.larger")
+            }
         }
     }
 
@@ -228,16 +241,15 @@ struct CarPreview: View {
         let prev = text(i - 1, "上一句歌詞")
         let line = text(i, "這是一句比較長的歌詞範例，看看會不會破圖")
         let next = text(i + 1, "下一句歌詞")
-        let prevSize = max(11, settings.carFontSize * 0.5)
-        let nextSize = max(12, settings.carFontSize * 0.6)
-
-        // 與 CarPlay 小工具相同的排版：上一句最小最淡、本句大字、下一句小字但清晰
+        // 與 CarPlay 即時動態／小工具相同的排版：上一句小而淡、本句大字、下一句小字但清晰
         VStack(alignment: .leading, spacing: 3) {
-            Text(prev)
-                .font(.system(size: prevSize, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.3))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            if settings.carShowPrev {
+                Text(prev)
+                    .font(.system(size: settings.carPrevFontSize, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
             Text(line)
                 .font(.system(size: settings.carFontSize, weight: .heavy, design: .rounded))
                 .lineLimit(3)
@@ -245,11 +257,13 @@ struct CarPreview: View {
                 .allowsTightening(true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .layoutPriority(1)
-            Text(next)
-                .font(.system(size: nextSize, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.75))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            if settings.carShowNext {
+                Text(next)
+                    .font(.system(size: settings.carNextFontSize, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
         }
         .foregroundStyle(.white)
         .padding(10)

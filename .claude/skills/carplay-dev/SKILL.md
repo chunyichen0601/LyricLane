@@ -16,16 +16,17 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 
 ## 鐵則（違反就會「播兩句就卡住」）
 
-1. **背景不能只靠音訊。** iOS 會擋「背景只在播音訊」的 App 更新即時動態（liveactivitiesd：`Process is only playing background media so is forbidden to update activity`）。靠的是 `LocationKeepAlive`（3 km 低精度、`pausesLocationUpdatesAutomatically = false`、`.automotiveNavigation`），`UIBackgroundModes` 必須有 `location`。**定位在跑時不要再開無聲音訊**（`SyncEngine.updateKeepAlive()` 二選一）：兩個一起開只會多耗電、手機發燙；無聲音訊只在沒有定位權限時當備案。背景音訊重啟有 10 秒節流，避免裝置變更通知造成重啟循環。
+1. **背景不能只靠音訊。** iOS 會擋「背景只在播音訊」的 App 更新即時動態（liveactivitiesd：`Process is only playing background media so is forbidden to update activity`）。靠的是 `LocationKeepAlive`（3 km 低精度、`pausesLocationUpdatesAutomatically = false`、`.automotiveNavigation`），`UIBackgroundModes` 必須有 `location`。**定位確定在跑時不要再開無聲音訊**（`SyncEngine.updateKeepAlive()` 二選一）：兩個一起開只會多耗電、手機發燙。「確定在跑」= `LocationKeepAlive.isConfirmed`（開始後收到第一筆位置），**不是**「有呼叫 startUpdatingLocation」：權限只有「使用 App 期間」、又被 CarPlay 自動化從背景叫起來時，iOS 會默默不給定位（1.0.28 因此關掉音訊後 App 被暫停、歌詞卡住）。沒確認前一律用無聲音訊撐著；App 回到前景時會重開定位。主畫面的 `LocationAlwaysBanner` 提醒使用者改「永遠」，不要拿掉。背景音訊重啟有 10 秒節流，避免裝置變更通知造成重啟循環。
 2. **使用者要開「更頻繁更新」**（設定 › LyricLane › 即時動態）。沒開背景約 30 秒就停。`ActivityAuthorizationInfo().frequentPushesEnabled` 檢查，主畫面有 `FrequentUpdatesBanner` 提醒，不要拿掉。
 3. **App 在背景時不能開新的即時動態**（`Activity.request` 會失敗；只有 `LiveActivityIntent` 的 `perform()` 例外）。所以：整趟只用同一個 activity，換歌只 update；重新同步用 `forceRefresh`，**絕對不要 end 再 request**。
 4. **即時動態不要動畫。** CarPlay 換句動畫中會把新舊兩句疊著畫（Apple 論壇 thread 804483）。保持 `.contentTransition(.identity)` 和 `.transaction { $0.animation = nil }`。
-5. **換句要提早送。** `activity.update` 回傳 ≠ 已顯示。`SyncEngine.activityLead = 0.5` 秒；小工具 `carWidgetLead = 0.5` 秒。改時間邏輯時保留這兩個提早量。
+5. **換句要提早送，但不要提早過頭。** `activity.update` 回傳 ≠ 已顯示。`SyncEngine.activityLead = 0.2` 秒（我們沒有換句動畫，不需要 DriveVerse 的 0.5 秒）；小工具 `carWidgetLead = 0.5` 秒；使用者的「歌詞時間」預設 0（以前 +150 ms 跟提早量重複算，CarPlay 上歌詞偏快）。要調 `activityLead` 先看診斷摘要的「送出→畫出 X ms」，以及「音訊輸出：…系統回報輸出延遲」（無線 CarPlay 的聲音本身會晚）。
 6. **更新管線不能被一次卡住拖死。** `LiveActivityManager` 是「只送最新」的序列迴圈，加 1.5 秒逾時與 generation 計數。不要改回單純的 `sending` 旗標。
 7. **ContentState 要小（上限 4 KB，含 attributes）。** 不要塞整首歌詞或大圖；長字串截斷。
 8. **staleDate** = 下一句時間 + 10 秒（`staleDateForCurrentLine()`），暫停時 nil。App 死掉時畫面會很快顯示「已停止」。
-9. **CarPlay 版面走 `.small` family**：`.supplementalActivityFamilies([.small, .medium])` + `@Environment(\.activityFamily)`。CarPlay 上按鈕不能按，只放最重要的資訊；字放不下用 `minimumScaleFactor`，不要截斷本句。
+9. **CarPlay 版面走 `.small` family**：`.supplementalActivityFamilies([.small, .medium])` + `@Environment(\.activityFamily)`。CarPlay 上按鈕不能按，只放最重要的資訊；字放不下用 `minimumScaleFactor`，不要截斷本句。版面是三行：上一句（`prevLine`）／本句／下一句，字級 `carPrevFontSize`／`carFontSize`／`carNextFontSize` 與開關 `carShowPrev`／`carShowNext` 在 App ⚙️「CarPlay 歌詞外觀」，**同時套用到小工具**（`SharedStore.NowPlaying` 的同名 optional 欄位，舊資料用預設值）。上一句／下一句沒內容時放空白佔位，本句才不會上下跳。
 10. **小工具：** 不要用 `.blur` 等昂貴效果（每個 entry 都要預先算圖）；同首歌的 reload 有 10 秒節流；換歌、暫停、拖進度才 reload。App 有音訊／導航工作階段時 reload 不算預算，但仍不要狂刷。
+11. **省電：每次即時動態更新，鎖定畫面、動態島、CarPlay 全部重畫。** 內容沒變就不要送：`makeState()` 的 `trackStart` 取整秒外再加 1.5 秒遲滯（直連每 5 秒對時不會讓它來回跳）；即時動態畫面裡的 `SharedStore.recordDraw` 只記在記憶體、最多 10 秒寫一次檔。不要在 widget 的 body 裡做檔案 I/O 或網路。
 
 ## 開發流程（沒有 Mac）
 
@@ -48,6 +49,9 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 | 紀錄中間一大段空白、「換句計時器晚了 X 秒」 | App 被系統暫停 | 背景保活失效：看「背景音訊被打斷」「定位保活」紀錄 |
 | 開車途中出現「===== App 啟動」 | App 被系統結束後重啟 | 記憶體、`記憶體不足警告` |
 | 「即時動態：狀態變成 dismissed/ended」 | 被滑掉或到 8 小時上限 | 下次前景會自動重開（`wantsActivity`） |
+| 「定位保活：開啟」後沒有「已生效」，或「⚠️ 定位權限只有『使用 App 期間』又是從背景啟動」 | iOS 沒給定位，只靠無聲音訊 → 即時動態在背景會被擋 | 請使用者把定位改「永遠」 |
+| 摘要裡「送出→畫出 X ms」 | 即時動態實際的顯示延遲 | `activityLead` 應接近這個值；歌詞偏快／偏慢先看這裡 |
+| 「音訊輸出：…系統回報輸出延遲 X ms」 | 聲音從哪出去、晚多少 | 無線 CarPlay 延遲大 → 請使用者往 🐢 調 |
 
 新增功能時，**關鍵事件一定要加 `DiagLog.log(...)`**（中文、一行、可讀），因為沒有 Xcode console。
 
