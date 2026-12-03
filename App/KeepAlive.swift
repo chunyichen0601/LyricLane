@@ -33,6 +33,24 @@ final class KeepAlive {
             guard let self, self.isRunning else { return }
             self.restart(reason: "系統音訊服務重設")
         })
+        observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.logRoute()
+        })
+        logRoute()
+    }
+
+    private var lastRoute = ""
+
+    /// 診斷：聲音從哪裡出去、系統回報的輸出延遲。
+    /// 無線 CarPlay／藍牙的聲音會比 Spotify 回報的播放位置晚出來，歌詞就會顯得偏快；
+    /// 這個值可以拿來判斷要不要往 🐢 調。（音訊沒在跑時系統回報的值可能不準，僅供參考）
+    private func logRoute() {
+        let s = AVAudioSession.sharedInstance()
+        let outs = s.currentRoute.outputs.map { "\($0.portName)（\($0.portType.rawValue)）" }.joined(separator: "、")
+        let desc = "音訊輸出：\(outs.isEmpty ? "無" : outs)，系統回報輸出延遲 \(Int((s.outputLatency * 1000).rounded())) ms"
+        guard desc != lastRoute else { return }
+        lastRoute = desc
+        DiagLog.log(desc)
     }
 
     func start() {

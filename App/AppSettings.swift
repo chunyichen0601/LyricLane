@@ -7,7 +7,8 @@ final class AppSettings: ObservableObject {
     @Published var clientID: String {
         didSet { UserDefaults.standard.set(clientID, forKey: "clientID") }
     }
-    /// 正值 = 歌詞提早出現（毫秒）。預設 +150ms 補償即時動態的渲染延遲。
+    /// 正值 = 歌詞提早出現（毫秒）。預設 0：即時動態、小工具的傳遞延遲已經由
+    /// SyncEngine.activityLead／carWidgetLead 補償，這裡再加會變成歌詞偏快。
     @Published var offsetMs: Double {
         didSet { UserDefaults.standard.set(offsetMs, forKey: "offsetMs") }
     }
@@ -16,9 +17,20 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(toTraditional, forKey: "toTraditional") }
     }
 
-    /// CarPlay 歌詞字級
+    /// CarPlay（即時動態＋小工具）本句字級
     @Published var carFontSize: Double {
         didSet { UserDefaults.standard.set(carFontSize, forKey: "carFontSize") }
+    }
+    /// CarPlay 上一句字級
+    @Published var carPrevFontSize: Double {
+        didSet { UserDefaults.standard.set(carPrevFontSize, forKey: "carPrevFontSize") }
+    }
+    /// CarPlay 下一句字級
+    @Published var carNextFontSize: Double {
+        didSet { UserDefaults.standard.set(carNextFontSize, forKey: "carNextFontSize") }
+    }
+    @Published var carShowPrev: Bool {
+        didSet { UserDefaults.standard.set(carShowPrev, forKey: "carShowPrev") }
     }
     @Published var carShowNext: Bool {
         didSet { UserDefaults.standard.set(carShowNext, forKey: "carShowNext") }
@@ -47,10 +59,13 @@ final class AppSettings: ObservableObject {
         autoLiveActivity = d.object(forKey: "autoLiveActivity") as? Bool ?? false
         useAppRemote = d.object(forKey: "useAppRemote") as? Bool ?? true
         clientID = d.string(forKey: "clientID") ?? ""
-        offsetMs = d.object(forKey: "offsetMs") as? Double ?? 150
+        offsetMs = d.object(forKey: "offsetMs") as? Double ?? 0
         toTraditional = d.object(forKey: "toTraditional") as? Bool ?? true
         carFontSize = d.object(forKey: "carFontSize") as? Double ?? 26
-        carShowNext = d.object(forKey: "carShowNext") as? Bool ?? false
+        carPrevFontSize = d.object(forKey: "carPrevFontSize") as? Double ?? 14
+        carNextFontSize = d.object(forKey: "carNextFontSize") as? Double ?? 16
+        carShowPrev = d.object(forKey: "carShowPrev") as? Bool ?? true
+        carShowNext = d.object(forKey: "carShowNext") as? Bool ?? true
     }
 }
 

@@ -1,6 +1,7 @@
 import ActivityKit
 import Foundation
 import WidgetKit
+import UIKit
 
 /// 核心同步引擎：
 /// 1. 優先用 App Remote 直接向手機上的 Spotify App 取得播放位置（本機、事件推送、幾乎零延遲）
@@ -55,13 +56,20 @@ final class SyncEngine: ObservableObject {
     private var activityIndex = -1
     /// 使用者有開即時動態：被滑掉／超過 8 小時被系統結束後，下次回到前景自動重開
     private var wantsActivity = false
+    /// Web API 連續回報「沒有播放」的次數（播放中第一次不算數）
+    private var idleStreak = 0
     private var prefetchTask: Task<Void, Never>?
     private var lastDiagSummaryAt = Date.distantPast
+    /// 上次送給即時動態的歌曲起點（避免整秒來回跳造成多餘的更新）
+    private var lastActivityTrackStart: Date?
 
     /// 即時動態提早送出的秒數。
-    /// activity.update 回傳不代表已經顯示，系統還要傳遞、重畫；不提早的話畫面一定慢半拍。
-    /// 參考 DriveVerse：轉場 0.35 秒 + 0.15 秒緩衝 = 0.5 秒。
-    static let activityLead = 0.5
+    /// activity.update 回傳不代表已經顯示，系統還要傳遞、重畫；不提早的話畫面會慢一點。
+    /// 以前照 DriveVerse 設 0.5 秒（它有 0.35 秒換句動畫 + 0.15 秒緩衝），
+    /// 但我們已經把動畫拿掉（CarPlay 疊字問題），只需要補傳遞與重畫的時間；
+    /// 再加上舊的「歌詞時間」預設 +150 ms，CarPlay 上歌詞會快半秒以上。
+    /// 實際的「送出→CarPlay 畫出」時間記在每分鐘的診斷摘要裡，可以照它再調。
+    static let activityLead = 0.2
     /// CarPlay 小工具額外提早（CarPlay 切換時間點本來就會晚一點，Lyrics Dash 也有同樣的設定）
     static let carWidgetLead = 0.5
     /// 預抓接下來幾首的歌詞
@@ -82,7 +90,8 @@ final class SyncEngine: ObservableObject {
         remote.onStatusChange = { [weak self] _ in self?.updateSourceLabel() }
         activity.onEnded = { [weak self] in
             self?.activityRunning = false
-            DiagLog.log("即時動態已結束（被滑掉或到了系統時間上限），下次打開 App 會自動重開")
+            let bg = UIApplication.shared.applicationState != .active
+            DiagLog.log("即時動態已結束（被滑掉或系統收掉\(bg ? "，App 在背景" : "")）：在 CarPlay 小工具按 ↻ 或打開 App 會重開")
         }
     }
 
@@ -94,7 +103,11 @@ final class SyncEngine: ObservableObject {
 
     func appBecameActive() {
         guard auth.isLoggedIn else { return }
+        remote.resetBackoff() // 回到前景：直連立刻再試一次
         start() // 背景同步一律開著（CarPlay 小工具靠它更新）
+        // 之前被 CarPlay 自動化從背景叫起來、定位沒生效的話，趁在前景重開
+        LocationKeepAlive.shared.ensureRunning()
+        updateKeepAlive()
         if activity.isActive {
             activityRunning = true
         } else if AppSettings.shared.autoLiveActivity || wantsActivity {
@@ -118,10 +131,13 @@ final class SyncEngine: ObservableObject {
     }
 
     /// 背景保活二選一，不要兩個一起開（省電、降溫）：
-    /// - 定位保活在跑 → 關掉無聲音訊。即時動態在背景能更新靠的是定位，音訊只是白白讓 CPU 一直算靜音
-    /// - 沒有定位（沒給權限或關掉開關）→ 才用無聲音訊撐著，並由看門狗確認它還在
+    /// - 定位保活「確定在跑」（收到過位置）→ 關掉無聲音訊。即時動態在背景能更新靠的是定位，音訊只是白白讓 CPU 一直算靜音
+    /// - 其他情況（沒權限、關掉開關、從背景啟動但權限只有「使用 App 期間」）→ 用無聲音訊撐著，並由看門狗確認它還在
+    ///
+    /// 1.0.28 用的是「有呼叫開始定位」就關音訊：從 CarPlay 自動化（背景）啟動時，
+    /// iOS 其實沒給定位，音訊又被關掉，App 幾十秒後就被暫停，歌詞卡住。
     private func updateKeepAlive() {
-        if LocationKeepAlive.shared.isUpdating {
+        if LocationKeepAlive.shared.isConfirmed {
             if KeepAlive.shared.isRunning {
                 DiagLog.log("定位保活已在跑，關掉無聲音訊（省電）")
                 KeepAlive.shared.stop()
@@ -189,7 +205,9 @@ final class SyncEngine: ObservableObject {
         DiagLog.log("手動重新同步")
         resyncPhase = .working
         status = "重新同步中…"
-        let keepActivity = activityRunning || activity.isActive
+        // 用 wantsActivity：即時動態被系統收掉後 activityRunning 已經是 false，
+        // 以前在 CarPlay 按 ↻ 不會重開；↻ 是 LiveActivityIntent，背景也能開新的
+        let keepActivity = wantsActivity || activityRunning || activity.isActive
 
         // 1. 停掉所有進行中的工作
         lyricsTask?.cancel()
@@ -306,19 +324,20 @@ final class SyncEngine: ObservableObject {
 
         do {
             guard let snap = try await client.currentlyPlaying() else {
-                handleIdle()
-                return 5
+                return handleIdle()
             }
+            idleStreak = 0
             if remote.isConnected { return 5 } // 剛好連上了，以 App Remote 為準
             ingest(snap, trusted: false)
             status = snap.isPlaying ? "同步中" : "已暫停"
             updateSourceLabel()
             guard snap.isPlaying else { return 3 }
-            // 歌曲開頭密集取樣，快速收斂到最新的進度
-            if position() < 12 { return 1 }
+            // 歌曲開頭取樣密一點，快速收斂到最新的進度。
+            // 不要每秒打網路：行動網路的無線電每次被叫醒都要高功率撐好幾秒，是發熱來源之一
+            if position() < 12 { return 2 }
             // 歌快結束時，在換歌後馬上再問一次，切歌才不會慢
             let remaining = Double(snap.durationMs - snap.progressMs) / 1000
-            return max(0.5, min(3, remaining + 0.3))
+            return max(0.5, min(5, remaining + 0.3))
         } catch SpotifyError.rateLimited(let seconds) {
             status = "Spotify 限流，\(seconds) 秒後重試"
             DiagLog.log(status)
@@ -355,7 +374,15 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    private func handleIdle() {
+    private func handleIdle() -> Double {
+        // Web API 偶爾會在播放中回一次「沒有播放」（換訊號、Spotify Connect 交接）。
+        // 以前一收到就把歌詞停住，5 秒後再整段往前跳（紀錄裡「沒有播放」→「誤差 +5000 ms」），
+        // 看起來就是卡住再跳句。現在播放中要連續兩次才算真的停了，第一次只是 2 秒後再問。
+        if playing, idleStreak == 0 {
+            idleStreak = 1
+            return 2
+        }
+        idleStreak += 1
         if status != "目前沒有播放" { DiagLog.log("Spotify 目前沒有播放") }
         status = "目前沒有播放"
         if playing {
@@ -366,6 +393,7 @@ final class SyncEngine: ObservableObject {
         reschedule()
         publishWidget()
         finishResyncIfNeeded()
+        return 5
     }
 
     /// trusted = true：來自 App Remote（本機，準確）
@@ -414,10 +442,16 @@ final class SyncEngine: ObservableObject {
         } else if trusted {
             // App Remote 的位置是本機即時的，直接採用
             if abs(drift) > 0.04 { setAnchor(progress, snap.sampledAt, true); reanchored = true }
-        } else if drift > 0.1 || drift < -2.0 {
-            // Web API：比我們快 → 我們之前用到的是舊資料，往前修正
+        } else if drift > 0.25 || drift < -2.0 {
+            // Web API：比我們快很多 → 我們之前用到的是舊資料，往前修正
             //          慢超過 2 秒 → 使用者往回拖了進度條
             setAnchor(progress, snap.sampledAt, true)
+            behindStreak = 0
+            reanchored = true
+        } else if drift > 0.1 {
+            // 小幅超前：可能只是網路抖動。以前整段採用，又只接受往前的修正，
+            // 等於一直挑「最快」的那筆，歌詞會越跑越快。現在只往前修一半。
+            setAnchor(position(at: snap.sampledAt) + drift / 2, snap.sampledAt, true)
             behindStreak = 0
             reanchored = true
         } else if drift < -0.6 {
@@ -629,7 +663,10 @@ final class SyncEngine: ObservableObject {
             carFontSize: AppSettings.shared.carFontSize,
             carShowNext: AppSettings.shared.carShowNext,
             message: message,
-            lead: Self.carWidgetLead
+            lead: Self.carWidgetLead,
+            carPrevFontSize: AppSettings.shared.carPrevFontSize,
+            carNextFontSize: AppSettings.shared.carNextFontSize,
+            carShowPrev: AppSettings.shared.carShowPrev
         ))
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -637,23 +674,36 @@ final class SyncEngine: ObservableObject {
     func makeState() -> LyricsActivityAttributes.ContentState {
         let title = track?.title ?? "未在播放"
         let artist = track?.artist ?? ""
+        let s = AppSettings.shared
         var line: String
+        var prev = ""
         var next = ""
+
+        // 空白行是間奏，上一句／下一句用 ♪ 表示
+        func text(_ i: Int) -> String {
+            guard i >= 0, i < lines.count else { return "" }
+            return lines[i].text.isEmpty ? "♪" : lines[i].text
+        }
 
         if lines.isEmpty {
             line = track == nil ? "打開 Spotify 播放音樂" : (lyricsStatus.isEmpty ? title : lyricsStatus)
         } else if activityIndex < 0 || activityIndex >= lines.count {
             line = "♪ " + title
-            next = lines[0].text
+            next = text(0)
         } else {
             line = lines[activityIndex].text
-            if activityIndex + 1 < lines.count { next = lines[activityIndex + 1].text }
+            prev = text(activityIndex - 1)
+            next = text(activityIndex + 1)
         }
         if line.isEmpty { line = "♪" }
 
         let duration = Double(track?.durationMs ?? 0) / 1000
-        // 取整秒，避免微小校正造成不必要的即時動態更新
-        let start = Date(timeIntervalSince1970: (anchorDate.timeIntervalSince1970 - anchorProgress).rounded())
+        // 取整秒，避免微小校正造成不必要的即時動態更新。
+        // 只取整還不夠：剛好落在 x.5 秒附近時，直連每 5 秒的對時會讓它在兩個整秒間跳來跳去，
+        // 每跳一次就多一次即時動態更新（鎖定畫面、動態島、CarPlay 全部重畫）。差不到 1.5 秒就沿用上次的。
+        var start = Date(timeIntervalSince1970: (anchorDate.timeIntervalSince1970 - anchorProgress).rounded())
+        if let last = lastActivityTrackStart, abs(last.timeIntervalSince(start)) < 1.5 { start = last }
+        lastActivityTrackStart = start
         let paused = (!playing && duration > 0) ? min(1, max(0, position() / duration)) : 0
 
         return .init(
@@ -665,8 +715,12 @@ final class SyncEngine: ObservableObject {
             trackStart: start,
             trackEnd: start.addingTimeInterval(max(duration, 1)),
             pausedProgress: paused,
-            carFontSize: AppSettings.shared.carFontSize,
-            carShowNext: AppSettings.shared.carShowNext
+            carFontSize: s.carFontSize,
+            carShowNext: s.carShowNext,
+            prevLine: prev,
+            carPrevFontSize: s.carPrevFontSize,
+            carNextFontSize: s.carNextFontSize,
+            carShowPrev: s.carShowPrev
         )
     }
 }

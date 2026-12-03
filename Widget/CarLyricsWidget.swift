@@ -55,13 +55,17 @@ struct CarLyricsAdjustWidget: Widget {
 // MARK: - Timeline
 
 struct CarLyricsEntry: TimelineEntry {
-    let date: Date
+    var date: Date
     var previous = ""
-    let line: String
-    let next: String
+    var line: String
+    var next: String
     var title = ""
     var artist = ""
-    let fontSize: Double
+    var fontSize: Double
+    var prevSize: Double = 14
+    var nextSize: Double = 16
+    var showPrev = true
+    var showNext = true
     var offsetMs = 0
 }
 
@@ -124,6 +128,10 @@ struct CarLyricsProvider: TimelineProvider {
             return CarLyricsEntry(date: date, previous: prev, line: line, next: next,
                                   title: np.title, artist: np.artist,
                                   fontSize: np.carFontSize,
+                                  prevSize: np.carPrevFontSize ?? max(11, np.carFontSize * 0.5),
+                                  nextSize: np.carNextFontSize ?? max(12, np.carFontSize * 0.6),
+                                  showPrev: np.carShowPrev ?? true,
+                                  showNext: np.carShowNext,
                                   offsetMs: Int((np.offset * 1000).rounded()))
         }
 
@@ -141,13 +149,14 @@ struct CarLyricsProvider: TimelineProvider {
 
         // 歌曲結束之後：不要一直停在最後一句，改顯示「等待下一首」
         let songEnd = np.trackStart.addingTimeInterval(np.duration + 1)
-        let waiting = CarLyricsEntry(date: songEnd, previous: "", line: "♪ 等待下一首", next: "",
-                                     title: np.title, artist: np.artist, fontSize: np.carFontSize * 0.8,
-                                     offsetMs: Int((np.offset * 1000).rounded()))
+        var waiting = make(songEnd, -1)
+        waiting.previous = ""
+        waiting.line = "♪ 等待下一首"
+        waiting.next = ""
+        waiting.fontSize = np.carFontSize * 0.8
         if np.duration > 0, now >= songEnd {
-            return [CarLyricsEntry(date: now, previous: waiting.previous, line: waiting.line, next: "",
-                                   title: waiting.title, artist: waiting.artist,
-                                   fontSize: waiting.fontSize, offsetMs: waiting.offsetMs)]
+            waiting.date = now
+            return [waiting]
         }
 
         let pos = now.timeIntervalSince(np.trackStart) + shift
@@ -171,14 +180,13 @@ struct CarLyricsView: View {
     let entry: CarLyricsEntry
     let style: CarLyricsStyle
 
-    /// 上一句：最小、很淡（已經唱過，只是給個上下文）
-    private var previousSize: Double { max(11, entry.fontSize * 0.5) }
-    /// 下一句：比本句小，但清晰好讀（開車時可以先瞄到要唱什麼）
-    private var nextSize: Double { max(12, entry.fontSize * 0.6) }
-
     var body: some View {
+        // 字級與顯示與否都跟即時動態共用 App ⚙️ 的「CarPlay 歌詞」設定
         VStack(alignment: .leading, spacing: 3) {
-            side(entry.previous, size: previousSize, opacity: 0.3)
+            // 上一句：小、淡（已經唱過，只是給個上下文）
+            if entry.showPrev {
+                side(entry.previous, size: entry.prevSize, opacity: 0.45)
+            }
 
             // 本句：清晰、最大；放不下就自動縮小，不截斷
             Text(entry.line)
@@ -190,7 +198,10 @@ struct CarLyricsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .layoutPriority(1)
 
-            side(entry.next, size: nextSize, opacity: 0.75)
+            // 下一句：比本句小，但清晰好讀（開車時可以先瞄到要唱什麼）
+            if entry.showNext {
+                side(entry.next, size: entry.nextSize, opacity: 0.75)
+            }
 
             switch style {
             case .pure:

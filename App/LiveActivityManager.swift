@@ -31,6 +31,8 @@ final class LiveActivityManager {
     private(set) var sentSeq = 0
     private(set) var appliedSeq = 0
     private var reportedLag = false
+    /// 每個序號送出的時間（只留最近的），用來算「送出→CarPlay 畫出」花多久
+    private var sentTimes: [Int: Date] = [:]
     private var watchers: [Task<Void, Never>] = []
     private var watchedID: String?
 
@@ -115,6 +117,10 @@ final class LiveActivityManager {
                 next.seq = me.sentSeq
                 let t0 = Date()
                 me.sendStartedAt = t0
+                me.sentTimes[me.sentSeq] = t0
+                if me.sentTimes.count > 64 {
+                    me.sentTimes = me.sentTimes.filter { $0.key > me.sentSeq - 32 }
+                }
                 await activity.update(me.content(next, staleDate: stale))
                 let took = Date().timeIntervalSince(t0)
                 if took > 0.5 {
@@ -218,7 +224,12 @@ final class LiveActivityManager {
             guard let d, d > .distantPast else { return "從未" }
             return "\(Int(Date().timeIntervalSince(d))) 秒前"
         }
-        return "即時動態：送出 #\(sentSeq)、iOS 套用 #\(appliedSeq)、CarPlay 畫出 #\(p?.carPlaySeq ?? 0)（\(ago(p?.carPlayAt))）、"
+        // 送出到 CarPlay 真的畫出來花了多久（SyncEngine.activityLead 要大約等於這個值）
+        var drawLatency = ""
+        if let p, let sent = sentTimes[p.carPlaySeq] {
+            drawLatency = "，送出→畫出 \(Int(p.carPlayAt.timeIntervalSince(sent) * 1000)) ms"
+        }
+        return "即時動態：送出 #\(sentSeq)、iOS 套用 #\(appliedSeq)、CarPlay 畫出 #\(p?.carPlaySeq ?? 0)（\(ago(p?.carPlayAt))\(drawLatency)）、"
             + "鎖定畫面/動態島畫出 #\(p?.otherSeq ?? 0)（\(ago(p?.otherAt))）、狀態 \(activity.map { String(describing: $0.activityState) } ?? "沒有")"
     }
 }

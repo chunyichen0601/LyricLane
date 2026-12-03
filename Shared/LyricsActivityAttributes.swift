@@ -18,6 +18,12 @@ struct LyricsActivityAttributes: ActivityAttributes {
         var carFontSize: Double
         /// CarPlay 是否顯示下一句（關閉可讓目前這句更大）
         var carShowNext: Bool
+        /// 上一句（CarPlay 版面用）
+        var prevLine: String = ""
+        /// CarPlay 上一句／下一句字級（pt），在 App 的 ⚙️ 調整
+        var carPrevFontSize: Double = 14
+        var carNextFontSize: Double = 16
+        var carShowPrev: Bool = true
         /// 每次送出就 +1，用來確認 iOS 有沒有真的套用／畫出來（診斷用，由 LiveActivityManager 填）
         var seq: Int = 0
     }

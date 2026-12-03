@@ -27,10 +27,12 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
   - 直連在 **Spotify 暫停約 30 秒後會自己斷**，這是 SDK 行為，不是 bug；`pollOnce` 會自動重連／退回 Web API。
   - 15 秒沒收到狀態就視為卡住，斷開重連（`isHealthy`）。
   - **所有 delegate 回呼都要確認是目前這條連線**（`remote === appRemote`），舊連線晚到的通知不能動新連線的狀態。
-- **Web API 退路**（`SpotifyClient`）：`progress_ms` 會落後 0.5～1.5 秒，`timestamp` 欄位不可靠 → 用請求來回的**中點**當取樣時間。規則：只接受「往前」修正（> 0.1 秒），落後 > 2 秒視為使用者拖回，連續 3 次落後 > 0.6 秒才相信。
+- **Web API 退路**（`SpotifyClient`）：`progress_ms` 會落後 0.5～1.5 秒，`timestamp` 欄位不可靠 → 用請求來回的**中點**當取樣時間。規則：只接受「往前」修正——超前 > 0.25 秒整段採用、0.1～0.25 秒只修一半（只往前又整段採用 = 一直挑最快的那筆，歌詞會越跑越快）；落後 > 2 秒視為使用者拖回，連續 3 次落後 > 0.6 秒才相信。
   - 直連剛換歌後 10 秒內，**忽略 Web API 回報的上一首**（它還沒更新）。
-  - 歌曲開頭每秒取樣；快結束時在剩餘時間 +0.3 秒再問一次，換歌才不慢。
+  - 歌曲開頭每 2 秒取樣、之後最多每 5 秒（行動網路一直被叫醒會發熱）；快結束時在剩餘時間 +0.3 秒再問一次，換歌才不慢。
   - 429 要遵守 `Retry-After`。
+  - 播放中收到一次「沒有播放」（204）不要馬上停：連續兩次才算（`idleStreak`）。以前單次 204 會讓歌詞停 5 秒再整段跳。
+- 直連連續失敗 3 次後退避（30→60→…最多 300 秒，`failStreak`），回到前景或 ↻ 會重置。實測背景中可能整趟都連不上，每 13 秒重試只是耗電。
 - 不要用 `MPNowPlayingInfoCenter` 讀 Spotify，第三方讀不到。
 
 ## 換句計時
@@ -38,7 +40,7 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
 - 位置 = `anchorProgress + (now − anchorDate)`（播放中）。不要每句去問 Spotify。
 - `reschedule()` 用 `DispatchSource`（`.strict`、2 ms leeway）在**下一個邊界**叫醒：畫面的下一句或即時動態的下一句（提早 `activityLead`），取早的。
 - 計時器晚 > 1.5 秒會記「App 被系統暫停過」，保留這個診斷。
-- 使用者微調 `AppSettings.offsetMs`（正值 = 提早，預設 +150 ms，範圍 ±1500）。所有位置計算都要加上它：`position() + offsetMs / 1000`。小工具用 `SharedStore.NowPlaying.offset + lead`。
+- 使用者微調 `AppSettings.offsetMs`（正值 = 提早，預設 0，範圍 ±1500；以前預設 +150 跟即時動態的提早量重複算，歌詞偏快）。所有位置計算都要加上它：`position() + offsetMs / 1000`。小工具用 `SharedStore.NowPlaying.offset + lead`。
 
 ## 歌詞：搜尋與解析（`App/LyricsProvider.swift`）
 

@@ -20,6 +20,9 @@ struct ContentView: View {
         .onChange(of: settings.offsetMs) { engine.settingsChanged() }
         .onChange(of: settings.carFontSize) { engine.settingsChanged() }
         .onChange(of: settings.carShowNext) { engine.settingsChanged() }
+        .onChange(of: settings.carShowPrev) { engine.settingsChanged() }
+        .onChange(of: settings.carPrevFontSize) { engine.settingsChanged() }
+        .onChange(of: settings.carNextFontSize) { engine.settingsChanged() }
         .onChange(of: settings.useAppRemote) {
             engine.stop()
             engine.start()
@@ -78,6 +81,40 @@ struct FrequentUpdatesBanner: View {
     }
 }
 
+/// 定位權限不是「永遠」時的提醒。
+/// 「使用 App 期間」在 CarPlay 自動化從背景啟動時拿不到定位，即時動態會被 iOS 擋住、歌詞卡住。
+struct LocationAlwaysBanner: View {
+    @ObservedObject private var location = LocationKeepAlive.shared
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        let status = location.authorization
+        if settings.useLocationKeepAlive, status != .authorizedAlways, status != .notDetermined {
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "location.slash.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("定位請改成「永遠」").font(.subheadline.bold())
+                        Text("現在是「\(LocationKeepAlive.describe(status))」：連上 CarPlay 自動開始時拿不到定位，歌詞會卡住。點這裡 → 位置 → 永遠")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+    }
+}
+
 struct NowPlayingView: View {
     @EnvironmentObject private var auth: SpotifyAuth
     @EnvironmentObject private var engine: SyncEngine
@@ -88,6 +125,7 @@ struct NowPlayingView: View {
             VStack(spacing: 0) {
                 header
                 FrequentUpdatesBanner()
+                LocationAlwaysBanner()
                 LyricsScroller()
                 bottomBar
             }
@@ -289,7 +327,7 @@ struct LyricsScroller: View {
                             Text(line.text.isEmpty ? "♪" : line.text)
                                 .font(.system(size: 28, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white.opacity(opacity(for: i)))
-                                .blur(radius: i == engine.currentIndex ? 0 : 0.6)
+                                // 不用 .blur：每一行都要額外的 GPU 繪製，App 開著時一直在算（發熱）
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id(i)
                         }

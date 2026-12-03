@@ -86,10 +86,14 @@ struct LyricsActivityView: View {
         }
     }
 
-    /// CarPlay 版：字盡量大，但「不破圖」優先——
-    /// 放不下時整句自動等比縮小（最小到 40%），絕不截斷或超出框外。
+    /// CarPlay 版：上一句（小、淡）／本句（最大）／下一句（小、清楚），三個字級都在 App 的 ⚙️ 調。
+    /// 「不破圖」優先：放不下時自動等比縮小，絕不截斷本句或超出框外。
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if state.carShowPrev {
+                sideLine(state.prevLine, size: state.carPrevFontSize, opacity: 0.45)
+            }
+
             Text(state.line)
                 .font(.system(size: state.carFontSize, weight: .heavy, design: .rounded))
                 .lineLimit(3)
@@ -100,19 +104,26 @@ struct LyricsActivityView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .layoutPriority(1) // 空間優先給目前這句
 
-            if state.carShowNext && !state.nextLine.isEmpty {
-                Text(state.nextLine)
-                    .font(.system(size: max(12, state.carFontSize * 0.6), weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .truncationMode(.tail)
+            if state.carShowNext {
+                sideLine(state.nextLine, size: state.carNextFontSize, opacity: 0.75)
             }
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
+    }
+
+    /// 上一句／下一句：一行，放不下就縮小再截斷。沒有內容時也保留位置，本句才不會上下跳
+    private func sideLine(_ text: String, size: Double, opacity: Double) -> some View {
+        Text(text.isEmpty ? " " : text)
+            .font(.system(size: size, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(opacity))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .truncationMode(.tail)
+            .contentTransition(.identity)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var mediumView: some View {
