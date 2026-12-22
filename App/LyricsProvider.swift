@@ -59,7 +59,18 @@ enum LRCParser {
 /// 從 LRCLIB（免費、開放的同步歌詞資料庫）取得歌詞，並快取到磁碟。
 @MainActor
 final class LyricsProvider {
+    /// 查詢結果。networkFailed：沒訊號查不到，不代表這首沒有歌詞，之後可以再試
+    struct Result {
+        var lines: [LyricLine] = []
+        var networkFailed = false
+    }
+
     private var memory: [String: [LyricLine]] = [:]
+    /// 確定沒有歌詞的歌（查完所有寫法都沒有）。
+    /// 以前不記：佇列裡找不到歌詞的歌，每換一首就重找一次，一首最多 16 次請求，
+    /// 每次回來還有一大包 JSON 要解析
+    private var misses: [String: Date] = [:]
+    private static let missLifetime: TimeInterval = 12 * 3600
 
     private let dir: URL = {
         let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -93,57 +104,85 @@ final class LyricsProvider {
     /// 忘掉某首歌的歌詞（記憶體＋磁碟），下次重新抓
     func forget(_ key: String) {
         memory.removeValue(forKey: key)
+        misses.removeValue(forKey: key)
         let safe = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "x"
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(safe + ".json"))
     }
 
-    /// 找不到時回傳空陣列
-    func lyrics(for s: PlaybackSnapshot) async -> [LyricLine] {
+    func lyrics(for s: PlaybackSnapshot) async -> Result {
         let key = s.trackID
-        if let m = memory[key] { return m }
+        if let m = memory[key] { return Result(lines: m) }
+        if let at = misses[key], Date().timeIntervalSince(at) < Self.missLifetime { return Result() }
 
         let safe = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "x"
         let file = dir.appendingPathComponent(safe + ".json")
         if let d = try? Data(contentsOf: file),
            let cached = try? JSONDecoder().decode([LyricLine].self, from: d) {
             memory[key] = cached
-            return cached
+            return Result(lines: cached)
         }
 
-        let lines = await fetch(title: s.title, artist: s.primaryArtist, album: s.album, durationMs: s.durationMs)
+        let found = await Self.fetch(session: session, title: s.title, artist: s.primaryArtist,
+                                     album: s.album, durationMs: s.durationMs)
+        EnergyMonitor.shared.networkRequests += found.requests
         // 跳歌時被取消的請求不能記成「找不到」，否則切回這首歌會一直沒有歌詞
-        guard !Task.isCancelled else { return [] }
-        // 只快取找到的歌詞；找不到（可能只是網路不穩）下次再試
-        if !lines.isEmpty {
-            memory[key] = lines
-            if let d = try? JSONEncoder().encode(lines) { try? d.write(to: file) }
+        guard !Task.isCancelled else { return Result() }
+        if !found.lines.isEmpty {
+            memory[key] = found.lines
+            if let d = try? JSONEncoder().encode(found.lines) { try? d.write(to: file) }
+        } else if !found.networkFailed {
+            misses[key] = Date()
         }
-        return lines
+        return Result(lines: found.lines, networkFailed: found.lines.isEmpty && found.networkFailed)
     }
 
     /// 每首歌最多打幾次 LRCLIB（各種寫法排列組合很多，不能無限試）
-    private static let requestBudget = 16
+    nonisolated private static let requestBudget = 16
 
-    private func fetch(title: String, artist: String, album: String, durationMs: Int) async -> [LyricLine] {
+    private struct Fetched {
+        var lines: [LyricLine] = []
+        var requests = 0
+        var networkFailed = false
+    }
+
+    private enum Response<T> {
+        case ok(T)
+        case notFound
+        case networkFailed
+    }
+
+    /// nonisolated：解析 JSON、繁簡比對都在背景執行緒做，不佔用負責準時換句的主執行緒
+    nonisolated private static func fetch(session: URLSession, title: String, artist: String,
+                                          album: String, durationMs: Int) async -> Fetched {
         let dur = Double(durationMs) / 1000
-        var budget = Self.requestBudget
-        var tried = 0
+        var out = Fetched()
 
         // 1. 精準比對（歌名＋歌手＋專輯＋長度）
-        budget -= 1; tried += 1
-        if let r: Record = await get("api/get", [
+        out.requests += 1
+        let exact: Response<Record> = await get(session, "api/get", [
             ("track_name", title), ("artist_name", artist),
             ("album_name", album), ("duration", String(Int(dur.rounded()))),
-        ]) {
-            if r.instrumental == true { return [LyricLine(time: 0, text: "♪ 純音樂 ♪")] }
+        ])
+        switch exact {
+        case let .ok(r):
+            if r.instrumental == true {
+                out.lines = [LyricLine(time: 0, text: "♪ 純音樂 ♪")]
+                return out
+            }
             if let s = r.syncedLyrics {
                 let l = LRCParser.parse(s)
-                if !l.isEmpty { return l }
+                if !l.isEmpty { out.lines = l; return out }
             }
+        case .notFound:
+            break
+        case .networkFailed:
+            // 連第一次都連不上：後面十幾種寫法也不用試了，每一次都要等到逾時、無線電一直開著
+            out.networkFailed = true
+            return out
         }
 
         // 2. 模糊搜尋：歌名 × 歌手的各種寫法（繁體、簡體、英文名／中文名別名）
-        let cleaned = Self.clean(title)
+        let cleaned = clean(title)
         let titles = LyricsMatcher.titleVariants(cleaned)
         let artists = LyricsMatcher.artistVariants(artist)
         var queries: [[(String, String)]] = []
@@ -154,32 +193,43 @@ final class LyricsProvider {
         let titleOnly = titles.map { [("q", $0)] }
 
         var seen = Set<String>()
+        var failures = 0
         for (i, q) in (queries + titleOnly).enumerated() {
-            if Task.isCancelled || budget <= 0 { break } // 已經跳到下一首，或試夠多次了
+            if Task.isCancelled || out.requests >= requestBudget { break } // 已經跳到下一首，或試夠多次了
             let sig = q.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
             guard seen.insert(sig).inserted else { continue }
-            budget -= 1; tried += 1
-            guard let results: [Record] = await get("api/search", q) else { continue }
-            let strict = i >= queries.count
-            if let lines = pick(results, title: cleaned, artist: artist, duration: dur, strict: strict) {
-                if tried > 2 {
-                    DiagLog.log("歌詞：換寫法才找到（第 \(tried) 次查詢：\(q.map(\.1).joined(separator: " / "))）")
+            out.requests += 1
+            let response: Response<[Record]> = await get(session, "api/search", q)
+            switch response {
+            case let .ok(results):
+                guard let lines = pick(results, title: cleaned, artist: artist, duration: dur,
+                                       strict: i >= queries.count) else { continue }
+                if out.requests > 2 {
+                    DiagLog.log("歌詞：換寫法才找到（第 \(out.requests) 次查詢：\(q.map(\.1).joined(separator: " / "))）")
                 }
-                return lines
+                out.lines = lines
+                return out
+            case .notFound:
+                continue
+            case .networkFailed:
+                // 有任何一次沒查到，就不能斷定「這首沒有歌詞」；連續 2 次失敗就先放棄
+                out.networkFailed = true
+                failures += 1
+                if failures >= 2 { return out }
             }
         }
-        return []
+        return out
     }
 
     /// 從搜尋結果挑最像的：歌名相同 > 歌手相同（含別名、繁簡）> 長度最接近
-    private func pick(_ results: [Record], title: String, artist: String, duration: Double, strict: Bool) -> [LyricLine]? {
+    nonisolated private static func pick(_ results: [Record], title: String, artist: String, duration: Double, strict: Bool) -> [LyricLine]? {
         let wantTitle = LyricsMatcher.key(title)
         struct Candidate { let titleOK: Bool; let artistOK: Bool; let diff: Double; let lrc: String }
         let candidates: [Candidate] = results.compactMap { r in
             guard let lrc = r.syncedLyrics, !lrc.isEmpty else { return nil }
             let diff = duration > 0 ? abs((r.duration ?? duration) - duration) : 0
             guard diff < 8 else { return nil }
-            let titleOK = LyricsMatcher.key(Self.clean(r.trackName ?? "")) == wantTitle
+            let titleOK = LyricsMatcher.key(clean(r.trackName ?? "")) == wantTitle
             let artistOK = LyricsMatcher.sameArtist(r.artistName ?? "", artist)
             // 只用歌名搜的結果容易抓錯同名歌：歌名要對，而且歌手對得上或長度差 3 秒內
             if strict, !(titleOK && (artistOK || diff < 3)) { return nil }
@@ -197,18 +247,22 @@ final class LyricsProvider {
         return lines.isEmpty ? nil : lines
     }
 
-    private func get<T: Decodable>(_ path: String, _ items: [(String, String)]) async -> T? {
+    nonisolated private static func get<T: Decodable>(_ session: URLSession, _ path: String,
+                                                      _ items: [(String, String)]) async -> Response<T> {
         var c = URLComponents(string: "https://lrclib.net/" + path)!
         c.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }
         c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let url = c.url,
-              let result = try? await session.data(from: url),
-              (result.1 as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return try? JSONDecoder().decode(T.self, from: result.0)
+        guard let url = c.url else { return .notFound }
+        guard let result = try? await session.data(from: url),
+              let status = (result.1 as? HTTPURLResponse)?.statusCode else { return .networkFailed }
+        // 5xx、429 是伺服器暫時的狀況，不能當成「沒有這首歌」
+        if status >= 500 || status == 429 { return .networkFailed }
+        guard status == 200, let value = try? JSONDecoder().decode(T.self, from: result.0) else { return .notFound }
+        return .ok(value)
     }
 
     /// 去掉「 - Remastered」「(feat. xxx)」之類的後綴
-    static func clean(_ title: String) -> String {
+    nonisolated static func clean(_ title: String) -> String {
         var s = title
         if let r = s.range(of: " - ") { s = String(s[..<r.lowerBound]) }
         s = s.replacingOccurrences(of: #"\s*[\(\[（【][^\)\]）】]*[\)\]）】]"#, with: "", options: .regularExpression)

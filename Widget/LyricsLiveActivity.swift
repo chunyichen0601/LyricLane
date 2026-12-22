@@ -146,7 +146,7 @@ struct LyricsActivityView: View {
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
             }
-            progress
+            if state.showProgress { progress }
         }
         .foregroundStyle(.white)
         .padding()

@@ -26,12 +26,24 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 8. **staleDate** = 下一句時間 + 10 秒（`staleDateForCurrentLine()`），暫停時 nil。App 死掉時畫面會很快顯示「已停止」。
 9. **CarPlay 版面走 `.small` family**：`.supplementalActivityFamilies([.small, .medium])` + `@Environment(\.activityFamily)`。CarPlay 上按鈕不能按，只放最重要的資訊；字放不下用 `minimumScaleFactor`，不要截斷本句。版面是三行：上一句（`prevLine`）／本句／下一句，字級 `carPrevFontSize`／`carFontSize`／`carNextFontSize` 與開關 `carShowPrev`／`carShowNext` 在 App ⚙️「CarPlay 歌詞外觀」，**同時套用到小工具**（`SharedStore.NowPlaying` 的同名 optional 欄位，舊資料用預設值）。上一句／下一句沒內容時放空白佔位，本句才不會上下跳。
 10. **小工具：** 不要用 `.blur` 等昂貴效果（每個 entry 都要預先算圖）；同首歌的 reload 有 10 秒節流；換歌、暫停、拖進度才 reload。App 有音訊／導航工作階段時 reload 不算預算，但仍不要狂刷。
-11. **省電：每次即時動態更新，鎖定畫面、動態島、CarPlay 全部重畫。** 內容沒變就不要送：`makeState()` 的 `trackStart` 取整秒外再加 1.5 秒遲滯（直連每 5 秒對時不會讓它來回跳）；即時動態畫面裡的 `SharedStore.recordDraw` 只記在記憶體、最多 10 秒寫一次檔。不要在 widget 的 body 裡做檔案 I/O 或網路。
+11. **省電：每次即時動態更新，鎖定畫面、動態島、CarPlay 全部重畫。** 內容沒變就不要送：`makeState()` 的 `trackStart` 取整秒外再加 1.5 秒遲滯（直連每 10 秒對時不會讓它來回跳）；即時動態畫面裡的 `SharedStore.recordDraw` 只記在記憶體、最多 10 秒寫一次檔。不要在 widget 的 body 裡做檔案 I/O 或網路。
+
+## 省電與發熱（規則在 `App/EnergyPolicy.swift`，改之前先讀）
+
+手機在車上本來就熱（無線 CarPlay＋充電＋導航），LyricLane 的原則是「沒必要就不要醒」：
+
+- **三個等級**（`EnergyMonitor.level`）：`normal`；`saving`（thermalState serious、低耗電模式、或使用者開「省電優先」）少連網路、不預抓、背景不試直連、鎖定畫面沒有進度條、小工具同一首最多 60 秒刷一次；`paused`（critical）停止換句、即時動態顯示「手機過熱，歌詞先暫停」，降溫自動恢復（critical → serious 要等 60 秒，避免來回切換）。
+- **自動休眠**：沒在播放超過 5 分鐘（車上 15 分鐘）且 App 不在前景 → `goToSleep()` 關掉定位、音訊、輪詢、即時動態。恢復點：`appBecameActive`、`startFromIntent`、`resync`。**新增任何會在背景持續跑的東西，都要在 `stop()` 裡關掉。**
+- **背景不更新 App 畫面**：`reschedule()` 只在前景改 `currentIndex`；沒開即時動態時背景完全沒有換句計時器。設 `@Published` 一律用 `publish(_:_:)`，值沒變就不發佈。
+- **無聲音訊用 `AVAudioPlayer`**，不要改回 `AVAudioEngine`（引擎的算圖執行緒在我們的程式裡，每幾十毫秒就醒一次）。
+- **不要監看 `contentUpdates`**：每句都要多一次來回與解碼；摘要直接讀 `activity.content`。
+- 自己關即時動態前先 `stopWatching()`，所以紀錄裡的「狀態變成 dismissed/ended」一定是使用者滑掉或系統收掉的。
+- 每句的紀錄用 `DiagLog.quiet`（累積 20 筆才寫檔），重要事件才用 `DiagLog.log`。
 
 ## 開發流程（沒有 Mac）
 
 1. **改程式** → 開分支（不要直接推 main）。
-2. **推分支開 PR** → GitHub Actions（`.github/workflows/build.yml`，macOS runner + Xcode）會對 PR 編譯，但**不會發佈**。這就是「Xcode 檢查」。等它綠燈：
+2. **推分支開 PR**（會先跑 `Tests/`：省電規則＋真正的 SyncEngine 接假 Spotify 的模擬，改到同步或保活時要一起更新）→ GitHub Actions（`.github/workflows/build.yml`，macOS runner + Xcode）會對 PR 編譯，但**不會發佈**。這就是「Xcode 檢查」。等它綠燈：
    ```bash
    gh run list -R chunyichen0601/LyricLane -b <分支> -L 1
    ```
@@ -50,6 +62,9 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 | 開車途中出現「===== App 啟動」 | App 被系統結束後重啟 | 記憶體、`記憶體不足警告` |
 | 「即時動態：狀態變成 dismissed/ended」 | 被滑掉、系統收掉或到 8 小時上限（實測常在 CarPlay 自動化啟動後 10～60 秒發生） | 下次前景會自動重開；車上按小工具的 ↻（LiveActivityIntent）也會依 `wantsActivity` 重開 |
 | 「定位保活：開啟」後沒有「已生效」，或「⚠️ 定位權限只有『使用 App 期間』又是從背景啟動」 | iOS 沒給定位，只靠無聲音訊 → 即時動態在背景會被擋 | 請使用者把定位改「永遠」 |
+| 「耗電：溫度偏燙，…LyricLane CPU X%，網路 N 次…」（每分鐘一行） | 燙的時候 LyricLane 在不在忙。CPU 是 App 本身，不含小工具與系統畫面 | CPU 長期 < 2% 卻很燙 → 熱源多半是無線 CarPlay、充電、導航；CPU 高 → 找是什麼在跑 |
+| 「🌡️ 手機溫度：」「省電等級：」 | 溫度與模式改變的時間點 | 跟歌詞變慢或暫停的時間對照 |
+| 「💤 …自動休眠」 | 太久沒播放，正常 | 開車中出現 → 看之前是不是一直「沒有播放」 |
 | 摘要裡「送出→畫出 X ms」 | 即時動態實際的顯示延遲 | `activityLead` 應接近這個值；歌詞偏快／偏慢先看這裡 |
 | 「音訊輸出：…系統回報輸出延遲 X ms」 | 聲音從哪出去、晚多少 | 無線 CarPlay 延遲大 → 請使用者往 🐢 調 |
 

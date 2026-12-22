@@ -142,12 +142,12 @@ enum SharedStore {
         return try? JSONDecoder().decode(WidgetStatus.self, from: data)
     }
 
-    /// App 被關閉：小工具改顯示「已關閉」
-    static func markClosed() {
+    /// App 被關閉或自動休眠：小工具改顯示說明，不要停在舊歌詞
+    static func markClosed(message: String = "LyricLane 已關閉") {
         guard var np = load() else { return }
         np.isPlaying = false
         np.lines = []
-        np.message = "LyricLane 已關閉"
+        np.message = message
         save(np)
     }
 

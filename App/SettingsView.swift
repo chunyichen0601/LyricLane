@@ -14,6 +14,7 @@ struct SettingsView: View {
             Form {
                 timingSection
                 carPlaySection
+                EnergySection()
                 siriSection
                 accountSection
                 Section {
@@ -179,6 +180,38 @@ struct SettingsView: View {
     }
 }
 
+/// 溫度與省電
+struct EnergySection: View {
+    @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var energy = EnergyMonitor.shared
+
+    var body: some View {
+        Section {
+            LabeledContent("手機溫度") {
+                Text(EnergyMonitor.describe(energy.thermal))
+                    .foregroundStyle(energy.thermal == .serious || energy.thermal == .critical ? .orange : .secondary)
+            }
+            LabeledContent("目前", value: EnergyMonitor.describe(energy.level))
+            Toggle(isOn: $settings.preferEnergySaving) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("省電優先")
+                    Text("不管燙不燙，一律用省電模式")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("省電與發熱")
+        } footer: {
+            Text("""
+            手機偏燙或開低耗電模式時會自動切到省電模式：歌詞照常逐句顯示，但更少連網路、不預抓下一首、\
+            鎖定畫面不顯示進度條。歌唱到一半才跳歌時，歌詞最多約 30 秒才會換（一般模式約 15 秒）。
+            手機過熱時歌詞會先暫停，降溫後自動恢復。
+            停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠；打開 App、再連一次 CarPlay，或按小工具的 ↻ 就會恢復。
+            """)
+        }
+    }
+}
+
 /// 帶使用者建立兩個 CarPlay 自動化（iOS 不允許 App 自己建立自動化，只能引導）
 struct CarPlayAutomationGuide: View {
     var body: some View {
@@ -308,7 +341,7 @@ struct AdvancedView: View {
                         .foregroundStyle(SharedStore.isAvailable ? Theme.accent : .red)
                 }
                 LabeledContent("App 要求刷新", value: "\(engine.widgetReloads) 次")
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                TimelineView(.periodic(from: .now, by: 5)) { _ in
                     widgetStatusRows
                 }
             } header: {
@@ -349,6 +382,7 @@ struct AdvancedView: View {
         }
         .navigationTitle("進階與診斷")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { DiagLog.flush() } // 匯出的是檔案，先把還在記憶體裡的寫進去
     }
 
     /// 小工具自己記錄的「上次被系統叫起來重算」的時間與歌名

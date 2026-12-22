@@ -27,10 +27,9 @@ final class LiveActivityManager {
     private var senderGeneration = 0
     private var loggedInactive = false
 
-    // 診斷：送出的序號、iOS 回報已套用的序號
+    // 診斷：送出的序號
     private(set) var sentSeq = 0
-    private(set) var appliedSeq = 0
-    private var reportedLag = false
+    private var countedSeq = 0
     /// 每個序號送出的時間（只留最近的），用來算「送出→CarPlay 畫出」花多久
     private var sentTimes: [Int: Date] = [:]
     private var watchers: [Task<Void, Never>] = []
@@ -134,6 +133,7 @@ final class LiveActivityManager {
 
     func end() {
         DiagLog.log("即時動態：關閉")
+        stopWatching()
         let all = Activity<LyricsActivityAttributes>.activities
         activity = nil
         lastState = nil
@@ -147,6 +147,7 @@ final class LiveActivityManager {
 
     /// 關掉所有即時動態並等它們真的結束（重新同步時，關完才開新的）
     func endAndWait() async {
+        stopWatching()
         let all = Activity<LyricsActivityAttributes>.activities
         activity = nil
         lastState = nil
@@ -179,12 +180,25 @@ final class LiveActivityManager {
         }
     }
 
-    /// 盯著即時動態：iOS 套用了哪一次更新、什麼時候結束
+    /// 自己要關的時候先停止監看：這樣紀錄裡的「狀態變成 dismissed」就一定是使用者滑掉或系統收掉的
+    private func stopWatching() {
+        watchers.forEach { $0.cancel() }
+        watchers = []
+        watchedID = nil
+    }
+
+    /// 上次問到現在送出了幾次更新（耗電統計用）
+    func takeSentCount() -> Int {
+        defer { countedSeq = sentSeq }
+        return sentSeq - countedSeq
+    }
+
+    /// 盯著即時動態什麼時候結束。
+    /// 以前還用 contentUpdates 逐次確認 iOS 有沒有套用：等於每一句系統都要把內容再傳回來解碼一次。
+    /// 紀錄已經證實 iOS 都有套用，現在改成每分鐘寫摘要時直接讀 `activity.content`
     private func watch(_ a: Activity<LyricsActivityAttributes>) {
         guard watchedID != a.id else { return }
         watchedID = a.id
-        appliedSeq = 0
-        reportedLag = false
         watchers.forEach { $0.cancel() }
         watchers = [
             Task { [weak self] in
@@ -197,20 +211,6 @@ final class LiveActivityManager {
                             self.lastState = nil
                         }
                         self.onEnded?()
-                    }
-                }
-            },
-            Task { [weak self] in
-                for await content in a.contentUpdates {
-                    guard let self else { return }
-                    self.appliedSeq = max(self.appliedSeq, content.state.seq)
-                    let behind = self.sentSeq - self.appliedSeq
-                    if behind > 5, !self.reportedLag {
-                        self.reportedLag = true
-                        DiagLog.log("⚠️ 即時動態：iOS 沒有套用更新（送出 #\(self.sentSeq)，套用到 #\(self.appliedSeq)）")
-                    } else if behind <= 1, self.reportedLag {
-                        self.reportedLag = false
-                        DiagLog.log("即時動態：iOS 恢復套用更新（#\(self.appliedSeq)）")
                     }
                 }
             },
@@ -229,7 +229,8 @@ final class LiveActivityManager {
         if let p, let sent = sentTimes[p.carPlaySeq] {
             drawLatency = "，送出→畫出 \(Int(p.carPlayAt.timeIntervalSince(sent) * 1000)) ms"
         }
-        return "即時動態：送出 #\(sentSeq)、iOS 套用 #\(appliedSeq)、CarPlay 畫出 #\(p?.carPlaySeq ?? 0)（\(ago(p?.carPlayAt))\(drawLatency)）、"
+        let applied = activity?.content.state.seq ?? 0
+        return "\(sentSeq - applied > 5 ? "⚠️ " : "")即時動態：送出 #\(sentSeq)、iOS 套用 #\(applied)、CarPlay 畫出 #\(p?.carPlaySeq ?? 0)（\(ago(p?.carPlayAt))\(drawLatency)）、"
             + "鎖定畫面/動態島畫出 #\(p?.otherSeq ?? 0)（\(ago(p?.otherAt))）、狀態 \(activity.map { String(describing: $0.activityState) } ?? "沒有")"
     }
 }

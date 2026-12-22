@@ -53,7 +53,8 @@
 ### 小提醒
 
 - iOS 規定即時動態只能在 App 開著的時候啟動，而且一次最長約 8 小時 → **上車前打開 App 一次**就好
-- App 會在背景播放無聲音訊來保持執行（不會打斷 Spotify），這是歌詞能準時換行的關鍵
+- App 會用低精度定位（或無聲音訊，不會打斷 Spotify）在背景保持執行，這是歌詞能準時換行的關鍵
+- 停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠，不會一直耗電；打開 App、再連一次 CarPlay，或按小工具的 ↻ 就會恢復
 - 找不到歌詞代表 LRCLIB 沒收錄這首歌；歌詞會快取在手機上，第二次播放不需要網路
 
 ---
@@ -62,7 +63,7 @@
 
 | 延遲來源 | 做法 |
 |---|---|
-| Spotify API 只能輪詢 | 每 ~3 秒拿一次進度，只用來**校正**；實際計時在手機本機用「錨點＋經過時間」推算 |
+| Spotify API 只能輪詢 | 剛換歌時每 2～5 秒拿一次進度，對準之後每 15 秒一次（省電模式 30 秒），只用來**校正**；實際計時在手機本機用「錨點＋經過時間」推算 |
 | 網路延遲 | 量測每次請求的來回時間，取中點當作進度的時間點；小誤差平滑修正、大誤差（拖進度、暫停）立即重設 |
 | 換歌 | 在歌曲剩餘時間到的瞬間再問一次 Spotify，換歌幾乎同步 |
 | 換句時機 | 用精準計時器在**下一句的時間點**觸發，誤差約 5 ms |
@@ -77,6 +78,8 @@ App/SyncEngine.swift            同步引擎（核心）
 App/SpotifyAuth.swift           Spotify PKCE 登入
 App/SpotifyClient.swift         取得播放進度
 App/LyricsProvider.swift        LRCLIB 歌詞＋LRC 解析＋快取
+App/EnergyPolicy.swift          省電規則（多久問一次、何時休眠）
+App/EnergyMonitor.swift         手機溫度監看＋耗電統計
 App/LiveActivityManager.swift   即時動態
 App/KeepAlive.swift             背景執行
 App/ContentView.swift           主畫面（含 CarPlay 字級預覽）

@@ -155,7 +155,8 @@ enum LyricsMatcher {
         let ka = key(cleanArtist(a)), kb = key(cleanArtist(b))
         if ka.isEmpty || kb.isEmpty { return false }
         if ka == kb || ka.contains(kb) || kb.contains(ka) { return true }
-        if let group = groupsByKey[ka] { return group.contains { key($0) == kb } }
+        // 兩個都在別名表而且是同一組（表已經用 key 建好索引，不用每次重算）
+        if let ga = groupsByKey[ka], let gb = groupsByKey[kb] { return ga == gb }
         return false
     }
 

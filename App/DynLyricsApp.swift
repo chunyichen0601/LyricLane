@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func applicationWillTerminate(_ application: UIApplication) {
         DiagLog.log("App 被關閉（從多工畫面滑掉）")
+        DiagLog.flush()
         LiveActivityManager.endAllBeforeTermination()
         SharedStore.markClosed()
         WidgetCenter.shared.reloadAllTimelines()
@@ -41,8 +42,9 @@ final class AppModel {
 @main
 struct DynLyricsApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var auth = AppModel.shared.auth
-    @StateObject private var engine = AppModel.shared.engine
+    // 不用 @StateObject：那會讓每換一句歌詞就重算整個 App 的 Scene。需要的畫面自己用 @EnvironmentObject 觀察
+    private let auth = AppModel.shared.auth
+    private let engine = AppModel.shared.engine
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {

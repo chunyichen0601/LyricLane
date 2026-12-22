@@ -33,9 +33,9 @@ final class SpotifyRemote: NSObject {
     /// 最後一次收到 Spotify「主動推送」事件的時間
     private var lastPushAt = Date.distantPast
 
-    /// 連著，而且最近 15 秒內有收到狀態（每 5 秒會主動問一次）
+    /// 連著，而且最近 25 秒內有收到狀態（每 10 秒會主動問一次）
     var isHealthy: Bool {
-        isConnected && Date().timeIntervalSince(lastEventAt) < 15
+        isConnected && Date().timeIntervalSince(lastEventAt) < 25
     }
 
     func connect(clientID: String, token: String) {
@@ -127,11 +127,13 @@ final class SpotifyRemote: NSObject {
         remote.playerAPI?.delegate = self
         remote.playerAPI?.subscribe(toPlayerState: { _, _ in })
         requestState()
-        // 事件推送之外，每 5 秒再對時一次
+        // 換歌、暫停、拖進度都會推送，另外每 10 秒對時一次就夠（每問一次也會叫醒 Spotify）
         refreshTimer?.invalidate()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.requestState() }
         }
+        timer.tolerance = 1
+        refreshTimer = timer
     }
 
     fileprivate func didDrop(_ remote: SPTAppRemote, _ message: String) {
@@ -163,13 +165,25 @@ extension SpotifyRemote: SPTAppRemoteDelegate, SPTAppRemotePlayerStateDelegate {
         Task { @MainActor in self.didConnect(appRemote) }
     }
 
+    /// SDK 的訊息只有「Connection attempt failed.」看不出原因，真正的原因藏在 underlying error
+    nonisolated private static func detail(_ error: Error?) -> String? {
+        guard let error else { return nil }
+        var parts = [error.localizedDescription]
+        var next = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+        while let e = next, parts.count < 4 {
+            parts.append("\(e.domain) \(e.code)：\(e.localizedDescription)")
+            next = e.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " ← ")
+    }
+
     nonisolated func appRemote(_ appRemote: SPTAppRemote, didFailConnectionAttemptWithError error: Error?) {
-        let msg = error?.localizedDescription ?? "連線失敗"
+        let msg = Self.detail(error) ?? "連線失敗"
         Task { @MainActor in self.didDrop(appRemote, msg) }
     }
 
     nonisolated func appRemote(_ appRemote: SPTAppRemote, didDisconnectWithError error: Error?) {
-        let msg = error?.localizedDescription ?? "已中斷"
+        let msg = Self.detail(error) ?? "已中斷"
         Task { @MainActor in self.didDrop(appRemote, msg) }
     }
 
