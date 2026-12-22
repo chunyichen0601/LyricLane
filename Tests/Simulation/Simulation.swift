@@ -38,14 +38,16 @@ struct Simulation {
         try JSONEncoder().encode(lines).write(to: dir.appendingPathComponent(name))
     }
 
+    static let spotify = FakeSpotify.shared
+    static let app = UIApplication.shared
+    static var thermal = ProcessInfo.ThermalState.nominal
+
+    /// 參數選一組情境；各組互不相關，run-simulation.sh 會同時跑
     static func main() async throws {
         setvbuf(stdout, nil, _IOLBF, 0)
-        let spotify = FakeSpotify.shared
-        let app = UIApplication.shared
         try cacheLyrics("spotify:track:one")
         try cacheLyrics("spotify:track:two")
         if let dir = SharedStore.containerURL { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-        var thermal = ProcessInfo.ThermalState.nominal
         EnergyMonitor.readThermalState = { thermal }
         AppSettings.shared.preferEnergySaving = false
         AppSettings.shared.offsetMs = 0
@@ -54,6 +56,30 @@ struct Simulation {
         PollPolicy.sleepDelayInCar = 6
         let engine = SyncEngine(auth: SpotifyAuth())
 
+        switch CommandLine.arguments.dropFirst().first {
+        case "lyrics": await lyrics(engine)
+        case "offline": await offline(engine)
+        case "sleep": await sleep(engine)
+        default: print("用法：simulation lyrics|offline|sleep"); exit(2)
+        }
+        if failures > 0 { print("\n--- 診斷紀錄（最後 60 行）---\n\(DiagLog.tail(60))\n") }
+        print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    /// 在背景播放、開著即時動態
+    static func startInBackground(_ engine: SyncEngine) async -> Lyrics? {
+        app.applicationState = .background
+        spotify.play(from: 0)
+        engine.start()
+        engine.startActivity()
+        await wait(2)
+        return Lyrics.activities.first
+    }
+
+    // MARK: - 歌詞準不準、背景有沒有做多餘的事、過熱
+
+    static func lyrics(_ engine: SyncEngine) async {
         print("1. 只用小工具、App 在背景：不需要每句醒來")
         app.applicationState = .background
         spotify.play(from: 0)
@@ -101,7 +127,12 @@ struct Simulation {
         EnergyMonitor.shared.refresh()
         await wait(0.5)
         check(live.content.state.line.hasPrefix("句"), "降溫後恢復：「\(live.content.state.line)」")
+    }
 
+    // MARK: - 斷網
+
+    static func offline(_ engine: SyncEngine) async {
+        guard let live = await startInBackground(engine) else { check(false, "沒有即時動態"); return }
         print("5. 斷網：歌詞照本機計時繼續，重試間隔拉長")
         spotify.online = false
         let beforeOffline = (live.history.count, spotify.requests)
@@ -111,7 +142,12 @@ struct Simulation {
         spotify.online = true
         _ = await until(25) { engine.status == "同步中" }
         check(engine.status == "同步中", "有網路後恢復：\(engine.status)")
+    }
 
+    // MARK: - 暫停、休眠、喚醒
+
+    static func sleep(_ engine: SyncEngine) async {
+        _ = await startInBackground(engine)
         print("6. 暫停：靠本機偵測很快發現；太久沒播放自動休眠")
         PollPolicy.sleepDelay = 8
         spotify.pause()
@@ -152,9 +188,5 @@ struct Simulation {
         engine.stopFromIntent()
         await wait(0.5)
         check(!engine.isRunning && Lyrics.activities.isEmpty && !KeepAlive.shared.isRunning, "都停了")
-
-        print("\n--- 診斷紀錄（最後 60 行）---\n\(DiagLog.tail(60))\n")
-        print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
-        exit(failures == 0 ? 0 : 1)
     }
 }
