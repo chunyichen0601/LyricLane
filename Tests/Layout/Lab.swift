@@ -92,6 +92,7 @@ enum Lab {
     }
 
     static func run() {
+        print("LAB \(ProcessInfo.processInfo.operatingSystemVersionString)")
         // 斷詞：每次都重新準備要多久
         let start = Date()
         _ = LyricsWrap.glue("車燈照亮了我們回家的路")

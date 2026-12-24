@@ -15,9 +15,10 @@ permissions:
   contents: write
 
 jobs:
-  # 同步引擎與省電規則的測試（不用手機、不用車）
+  # 同步引擎與省電規則的測試（不用手機、不用車）。
+  # 用 macOS 26：畫版面圖的 SwiftUI 跟 iOS 26 同一代，看到的才會跟車上一樣
   test:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
