@@ -32,9 +32,15 @@ jobs:
       - name: Sync engine simulation
         run: Tests/run-simulation.sh
 
-      # 沒有 Mac：改版面時從 Artifacts 下載這張圖來看
+      # 沒有 Mac：改版面時從 Artifacts 下載這張圖來看。
+      # 雲端開發環境連不到 Artifacts，所以紀錄裡也放一份（base64 的 JPEG）
       - name: Render CarPlay layout
-        run: Tests/render-layout.sh layout.png
+        run: |
+          Tests/render-layout.sh layout.png
+          sips -s format jpeg -s formatOptions 75 layout.png --out layout.jpg > /dev/null
+          echo "::group::layout.jpg"
+          base64 -b 1000 -i layout.jpg
+          echo "::endgroup::"
 
       - uses: actions/upload-artifact@v4
         with:

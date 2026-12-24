@@ -53,7 +53,7 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
    ```bash
    docker run --rm -v "$PWD:/w" -w /w swift:6.2-noble Tests/run-rules.sh
    ```
-3. **改版面一定要看圖**：`Tests/render-layout.sh`（要 macOS）把真正的小工具三種樣式畫成一張圖。CI 每次都會畫，在 `test` 那個 job 的 Artifacts「layout」。即時動態只畫得到歌詞區，鎖定畫面和動態島畫不到。
+3. **改版面一定要看圖**：`Tests/render-layout.sh`（要 macOS）把真正的小工具三種樣式畫成一張圖。CI 每次都會畫，在 `test` 那個 job 的 Artifacts「layout」；雲端環境連不到 Artifacts 時，從那個 job 的紀錄還原（`gh api repos/…/actions/jobs/<id>/logs`，`##[group]layout.jpg` 之後的 base64）。即時動態只畫得到歌詞區，鎖定畫面和動態島畫不到。
 4. **推分支開 PR** → GitHub Actions（`.github/workflows/build.yml`，macOS runner + Xcode）跑規則測試、模擬（`Tests/run-simulation.sh`：真正的 SyncEngine＋假 Spotify＋假的 iOS 刷新額度，改到同步、保活、小工具時要一起更新）並編譯，但**不會發佈**。這就是「Xcode 檢查」。
    ⚠️ **不要在分支上手動觸發這個 workflow**（`workflow_dispatch`）：它會直接發佈成最新版，使用者的 SideStore 會更新到還沒確認的程式。等它綠燈：
    ```bash
