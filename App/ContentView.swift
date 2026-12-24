@@ -23,6 +23,7 @@ struct ContentView: View {
         .onChange(of: settings.carShowPrev) { engine.settingsChanged() }
         .onChange(of: settings.carPrevFontSize) { engine.settingsChanged() }
         .onChange(of: settings.carNextFontSize) { engine.settingsChanged() }
+        .onChange(of: settings.preferEnergySaving) { EnergyMonitor.shared.refresh() }
         .onChange(of: settings.useAppRemote) {
             engine.stop()
             engine.start()
@@ -195,15 +196,17 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
+        .background(.black.opacity(0.35)) // 不用毛玻璃材質：底下是漸層，看不出差別，GPU 卻要一直算模糊
     }
 }
 
 /// 一眼看懂現在的同步狀態
 struct StatusPill: View {
     @EnvironmentObject private var engine: SyncEngine
+    @ObservedObject private var energy = EnergyMonitor.shared
 
     private var info: (String, Color) {
+        if energy.level == .paused { return ("手機過熱，歌詞先暫停", .orange) }
         if engine.isResyncing { return ("重新同步中…", .blue) }
         if !engine.isRunning { return ("已停止", .gray) }
         guard let track = engine.track else { return ("等待 Spotify 播放", .gray) }

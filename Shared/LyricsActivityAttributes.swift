@@ -24,6 +24,8 @@ struct LyricsActivityAttributes: ActivityAttributes {
         var carPrevFontSize: Double = 14
         var carNextFontSize: Double = 16
         var carShowPrev: Bool = true
+        /// 鎖定畫面的進度條會自己一直前進、螢幕亮著就要一直重畫；省電模式時不顯示
+        var showProgress: Bool = true
         /// 每次送出就 +1，用來確認 iOS 有沒有真的套用／畫出來（診斷用，由 LiveActivityManager 填）
         var seq: Int = 0
     }

@@ -8,7 +8,11 @@ import Foundation
 /// - 紀錄中間出現一大段空白，或「計時器晚了 X 秒」→ App 被系統暫停過
 /// - 「App 啟動」出現在開車途中 → App 被系統結束後又被叫起來
 enum DiagLog {
-    private static let queue = DispatchQueue(label: "lyriclane.diaglog")
+    /// .utility：寫紀錄不急，讓系統用省電核心慢慢寫
+    private static let queue = DispatchQueue(label: "lyriclane.diaglog", qos: .utility)
+    /// 還沒寫進檔案的行（只在 queue 裡存取）
+    private static var pending: [String] = []
+    private static let maxPending = 20
     private static let maxBytes = 768 * 1024
 
     #if WIDGET_EXTENSION
@@ -26,26 +30,51 @@ enum DiagLog {
 
     static var fileURL: URL? { SharedStore.containerURL?.appendingPathComponent("LyricLane-diag.txt") }
 
+    /// 重要事件：馬上寫進檔案（連同之前累積的）
     static func log(_ message: String) {
         let now = Date()
         queue.async {
-            guard let url = fileURL else { return }
-            let line = "\(formatter.string(from: now)) [\(tag)] \(message)\n"
-            guard let data = line.data(using: .utf8) else { return }
-            trimIfNeeded(url)
-            if let handle = try? FileHandle(forWritingTo: url) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-            } else {
-                try? data.write(to: url, options: .atomic)
-            }
+            append(message, at: now)
+            writePending()
+        }
+    }
+
+    /// 很頻繁、不急的事件（每一句歌詞）：先記在記憶體，下一筆重要事件或累積 20 筆時一起寫。
+    /// 以前每一句都開檔、寫入、關檔一次。App 突然被系統結束時最多少掉最後幾句
+    static func quiet(_ message: String) {
+        let now = Date()
+        queue.async {
+            append(message, at: now)
+            if pending.count >= maxPending { writePending() }
+        }
+    }
+
+    /// 立刻把累積的寫完（匯出前、App 被關閉前）
+    static func flush() {
+        queue.sync { writePending() }
+    }
+
+    private static func append(_ message: String, at date: Date) {
+        pending.append("\(formatter.string(from: date)) [\(tag)] \(message)\n")
+    }
+
+    private static func writePending() {
+        guard !pending.isEmpty, let url = fileURL, let data = pending.joined().data(using: .utf8) else { return }
+        pending.removeAll()
+        trimIfNeeded(url)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url, options: .atomic)
         }
     }
 
     /// 最後 n 行（給 App 裡的「查看最近紀錄」用）
     static func tail(_ n: Int) -> String {
         queue.sync {
+            writePending()
             guard let url = fileURL, let text = try? String(contentsOf: url, encoding: .utf8) else { return "" }
             return text.split(separator: "\n", omittingEmptySubsequences: true).suffix(n).joined(separator: "\n")
         }
@@ -53,6 +82,7 @@ enum DiagLog {
 
     static func clear() {
         queue.async {
+            pending.removeAll()
             guard let url = fileURL else { return }
             try? FileManager.default.removeItem(at: url)
         }
