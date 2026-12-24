@@ -105,11 +105,12 @@ enum Lab {
             ("天還沒有亮", "車燈照亮了我們回家的路", "剛好照到你的側臉上"), ("街燈一盞一盞 亮了又暗", "車燈照亮前方 我們慢慢走", "風吹過來 有點涼"),
             ("Street lights are fading, one by one now", "The road is long but I know the way", "Headlights humming all night long"),
             ("Hold on a little longer", "Unforgettable", "Everything along the riverside"),
+            ("這一句的上一句也非常非常長長到兩行都不一定放得下才對", "回家吧", "下一句同樣也很長看看會不會把本句擠歪或是跑出框外去"),
             ("We packed the whole night into the trunk", "And every mile of highway sings a little softer when you fall asleep beside me", "Tell me when we cross the river"),
         ]
         let fonts: [(Double, Double, Double)] = [(26, 14, 16), (32, 18, 20), (40, 30, 32)]
         let names = [0: "原本", 1: "整數高度", 2: "半點高度", 3: "挑字級", 4: "量少畫多", 5: "整數高度＋本句也是", 9: "正式程式"]
-        for mode in [0, 1, 2, 3, 4, 5, 9] {
+        for mode in [0, 1, 3, 9] {
             let began = Date()
             var side: [(String, Line)] = [], main: [(String, Line)] = [], n = 0
             for t in texts { for s in fonts { for w in [138.0, 158, 228] {

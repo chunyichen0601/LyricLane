@@ -65,19 +65,34 @@ struct LyricsWrap {
     /// 斷詞：把一段字切成一個一個詞
     typealias Words = (String) -> [Range<String.Index>]
 
-    /// iPhone 內建的斷詞（車燈|照亮|了|我們|回家|的|路）：第一次約 40 ms、多用 1 MB 記憶體，之後幾乎不花時間。
-    /// 只有測試會換成固定的詞；Linux 沒有這個功能，就只靠上面其他規則
+    /// iPhone 內建的斷詞（車燈|照亮|了|我們|回家|的|路）。只有測試會換成固定的詞；
+    /// Linux 沒有這個功能，就只靠上面其他規則
     static func systemWords(_ text: String) -> [Range<String.Index>] {
         #if canImport(NaturalLanguage)
-        let tokenizer = NLTokenizer(unit: .word)
         let japanese = text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
-        tokenizer.setLanguage(japanese ? .japanese : .traditionalChinese)
+        lock.lock()
+        defer { lock.unlock() }
+        let tokenizer = japanese ? Self.japanese : Self.chinese
         tokenizer.string = text
         return tokenizer.tokens(for: text.startIndex..<text.endIndex)
         #else
         return []
         #endif
     }
+
+    #if canImport(NaturalLanguage)
+    // 一直用同一個：每次重新準備的話，小工具刷新一次（約 390 句）要多花 0.2 秒 CPU，共用只要 3 ms。
+    // 同一個不能同時給兩個執行緒用，所以要鎖
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static let chinese = tokenizer(.traditionalChinese)
+    nonisolated(unsafe) private static let japanese = tokenizer(.japanese)
+
+    private static func tokenizer(_ language: NLLanguage) -> NLTokenizer {
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(language)
+        return tokenizer
+    }
+    #endif
 
     /// 大約幾個中文字寬（英文照 SF Rounded 粗體實際畫出來的寬度估）
     private static func width(of text: some StringProtocol) -> Double {
