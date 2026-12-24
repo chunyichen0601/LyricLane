@@ -1,4 +1,4 @@
-// 純計算規則的測試：省電、小工具時間表、刷新時機、每趟統計。不需要 Xcode 或手機（Linux 也能跑）：
+// 純計算規則的測試：省電、小工具時間表、刷新時機、每趟統計、歌詞斷行。不需要 Xcode 或手機（Linux 也能跑）：
 //   Tests/run-rules.sh
 import Foundation
 
@@ -172,6 +172,33 @@ check(trip.playing == 50 && trip.percent(trip.widget) == 60 && trip.percent(trip
 trip.change(to: .init(playing: true), at: at(390))
 check(trip.playing == 50, "時間往回（新歌的起點比上次檢查早）不會重複計算")
 print(trip.summary)
+
+// MARK: 歌詞斷行
+/// 切成系統不會從中間換行的一塊一塊
+func pieces(_ line: String, _ size: Double = 26) -> [String] {
+    var out: [String] = [], joined = false
+    for c in LyricsWrap(line, size: size).text {
+        if c == "\u{2060}" { joined = true; continue }
+        if joined || (c.isASCII && c != " " && out.last?.last?.isASCII == true && out.last?.last != " ") { out[out.count - 1].append(c) } else { out.append(String(c)) }
+        joined = false
+    }
+    return out.filter { $0 != " " }
+}
+let six = "我們慢慢回家", eleven = "車燈照亮了我們回家的路", two = "車燈照亮前方 我們慢慢走"
+let longest = "這是一句故意寫得很長很長的歌詞，用來看看放不下的時候會不會破圖或是被切掉"
+func wrap(_ line: String, _ size: Double = 26) -> LyricsWrap { LyricsWrap(line, size: size) }
+
+check(wrap(six).lines == 1 && wrap(eleven).lines == 2, "六個字、十一個字：縮一點就少一行，不會剩一個字")
+check(wrap(six, 40).lines == 2 && pieces(six, 40) == ["我們慢", "慢回家"], "字級很大時分兩行：三個字、三個字")
+check(wrap(two).lines == 2 && pieces(two) == ["車燈照亮前方", "我們慢慢走"], "有空格的短句：一段一行")
+check(wrap("慢慢走　慢慢走　慢慢走").lines == 3 && !wrap("慢慢走　慢慢走").text.contains("　"), "全形空格也一樣")
+check(wrap(two).size < 26 && wrap(two).size > 20, "一整段放不進一行時，字先縮小")
+check(pieces(eleven).first == "車燈照" && pieces(eleven).last == "家的路", "長句的頭三個字、尾三個字不拆開")
+check(wrap(longest).lines == 4 && wrap("這條路再長也會到家 收音機還在輕輕地唱").lines == 3, "特別長的才用到四行")
+check(wrap("Unforgettable", 40).size < 27 && wrap("Unforgettable").size > 25, "英文單字太長：字先縮小，不會從中間斷開")
+check(wrap("The road is long").text == "The road is long" && wrap("The road is long").size == 26, "一般英文不受影響")
+check([six, eleven, two, longest, "嘿", "♪ 回家的路", "我愛你 baby", "사랑해 너를"].allSatisfy { wrap($0).text.replacingOccurrences(of: "\u{2060}", with: "") == $0 }, "只加記號，不改歌詞內容")
+check(wrap("").lines == 1 && wrap("").text.isEmpty && LyricsWrap.glue("").isEmpty, "空白歌詞不會出錯")
 
 print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
 exit(failures == 0 ? 0 : 1)

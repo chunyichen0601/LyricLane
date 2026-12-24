@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 BIN="$(mktemp -d)/render"
 xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target "$(uname -m)-apple-macos15.0" -swift-version 5 \
   -parse-as-library -module-name Layout -o "$BIN" \
-  Widget/CarLyricsWidget.swift Shared/CarLyricsText.swift \
+  Widget/CarLyricsWidget.swift Shared/CarLyricsText.swift Shared/LyricsWrap.swift \
   Shared/WidgetSchedule.swift Shared/SharedStore.swift Shared/DiagLog.swift \
   Tests/Layout/Render.swift
 "$BIN" "${1:-layout.png}"
