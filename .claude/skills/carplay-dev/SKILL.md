@@ -27,7 +27,7 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 9. **CarPlay 版面走 `.small` family**：`.supplementalActivityFamilies([.small, .medium])` + `@Environment(\.activityFamily)`。CarPlay 上按鈕不能按，只放最重要的資訊；字放不下用 `minimumScaleFactor`，不要截斷本句。版面是三行：上一句（`prevLine`）／本句／下一句，字級 `carPrevFontSize`／`carFontSize`／`carNextFontSize` 與開關 `carShowPrev`／`carShowNext` 在 App ⚙️「CarPlay 歌詞外觀」，**同時套用到小工具**（`NowPlaying` 的同名 optional 欄位，舊資料用預設值）。上一句／下一句沒內容時放空白佔位，本句才不會上下跳。
 10. **小工具的刷新次數最珍貴，不要浪費。** iOS 不是每次要求都照辦：1.0.28 的紀錄（451 次要求、約 115 次放行）像一個額度桶，最多存 2～3 次、約 5 分鐘補 1 次；沒額度時的要求會**排隊**，輪到才執行，讀的是**當下最新**的檔案。所以：
     - 資料一變就存檔（`WidgetSync.save`），但**小工具照它自己的時間表還是對的就不要求**。小工具每次重算會把「幾點顯示哪首」寫進 `widgetStatus-<kind>.json`，App 靠它推算畫面上是什麼。
-    - 一次排好後面 3 首（最多 180 個時間點，每個都要預先算圖）。真正換歌後停滿 8 秒、暫停滿 8 秒才要求；還沒播歌、停著的時候不要求。只做「停 8 秒」幾乎沒效果，有效的是前兩點。
+    - 一次排好後面 3 首（最多 180 個時間點，每個都要預先算圖）。真正換歌後停滿 8 秒、暫停滿 8 秒才要求；還沒播歌、停著的時候不要求。8 秒不要改短：重播 1.0.28 的聽歌順序，3 秒會從 83% 掉到 69%（連續跳歌時把額度用光，真正停下來的那首反而要排隊 5 分鐘）；15～30 秒也沒有更好。反過來只做「停 8 秒」、不做前兩點，幾乎沒效果。
     - timeline 的 policy 一律 `.never`：`.after` 的自動重算 iOS 幾乎不理（83 次只有 1 次準時）。
     - 使用者按小工具上的按鈕，iOS 保證重算、不計額度，但它只等到 `perform()` 返回 → **資料要先存好再返回**（`refreshFromWidget`、`resyncFromWidget`）。
     - 不要用 `.blur` 等昂貴效果。
