@@ -5,7 +5,7 @@ import SwiftUI
 ///
 /// - 本句固定在正中間：上下兩塊一樣高，上一句貼著本句的上緣、下一句貼著下緣，換句時本句不會上下跳
 /// - 在哪裡換行、最多幾行由 LyricsWrap 決定，不會剩一個字自己一行
-/// - 空間先給本句。放不下就縮小，最小約 10 pt，寧可小也不要切掉；剩下的空間夠的話，上一句／下一句會折成兩行
+/// - 空間先給本句。放不下就縮小，最小約 8 pt，寧可小也不要切掉；剩下的空間夠的話，上一句／下一句會折成兩行
 ///
 /// 不用 .blur：小工具的每個時間點都要預先算圖，模糊濾鏡很吃資源；改用透明度區分層次
 struct CarLyricsText: View {
@@ -28,7 +28,7 @@ struct CarLyricsText: View {
                 .font(.system(size: wrap.size, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)
                 .lineLimit(wrap.lines)
-                .minimumScaleFactor(min(0.4, 10 / wrap.size))
+                .minimumScaleFactor(min(0.4, 8 / wrap.size))
                 .allowsTightening(true)
                 .layoutPriority(1)
 

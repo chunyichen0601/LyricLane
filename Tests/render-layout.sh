@@ -8,5 +8,5 @@ xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target "$(uname -m)-a
   -parse-as-library -module-name Layout -o "$BIN" \
   Widget/CarLyricsWidget.swift Shared/CarLyricsText.swift Shared/LyricsWrap.swift \
   Shared/WidgetSchedule.swift Shared/SharedStore.swift Shared/DiagLog.swift \
-  Tests/Layout/Render.swift
+  Tests/Layout/Render.swift Tests/Layout/Lab.swift
 "$BIN" "${1:-layout.png}"

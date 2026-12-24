@@ -118,6 +118,7 @@ struct Tile: ViewModifier {
 @MainActor
 struct Render {
     static func main() throws {
+        Lab.run()
         let renderer = ImageRenderer(content: Sheet())
         renderer.scale = 1.5
         guard let image = renderer.cgImage,
