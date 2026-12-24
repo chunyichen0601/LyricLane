@@ -118,7 +118,6 @@ struct Tile: ViewModifier {
 @MainActor
 struct Render {
     static func main() throws {
-        Lab.run()
         let renderer = ImageRenderer(content: Sheet())
         renderer.scale = 1.5
         guard let image = renderer.cgImage,
@@ -129,5 +128,6 @@ struct Render {
         let out = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "layout.png")
         try png.write(to: out)
         print("✓ 畫好了：\(out.path)（\(image.width)×\(image.height)）")
+        guard CenterCheck.run() else { exit(1) }
     }
 }

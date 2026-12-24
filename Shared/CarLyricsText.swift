@@ -63,7 +63,7 @@ struct CarLyricsText: View {
     }
 
     /// 由大到小挑第一個放得下的字級，最小 10 pt；兩行也放不下才會用「…」省略。
-    /// 不要改回「高度不夠就讓系統縮小」：系統量的跟畫的不一樣寬，字會偏左（CI 上量過，約七分之一的行會歪）
+    /// 不要改回「高度不夠就讓系統縮小」：系統量的跟畫的不一樣寬，字會偏左（量過，七八行就有一行歪）
     private func side(_ text: String, size: Double, opacity: Double) -> some View {
         let glued = text.isEmpty ? " " : LyricsWrap.glue(text)
         let sizes = Array(sequence(first: max(size, 10)) { $0 > 11 ? $0 * 0.9 : nil })

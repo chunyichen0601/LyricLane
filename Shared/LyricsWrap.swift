@@ -81,7 +81,7 @@ struct LyricsWrap {
     }
 
     #if canImport(NaturalLanguage)
-    // 一直用同一個：每次重新準備的話，小工具刷新一次（約 390 句）要多花 0.2 秒 CPU，共用只要 3 ms。
+    // 一直用同一個：每次重新準備的話，小工具刷新一次（約 390 句）要 0.2 秒 CPU，共用不到 0.06 秒。
     // 同一個不能同時給兩個執行緒用，所以要鎖
     private static let lock = NSLock()
     nonisolated(unsafe) private static let chinese = tokenizer(.traditionalChinese)
