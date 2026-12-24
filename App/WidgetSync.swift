@@ -77,7 +77,7 @@ final class WidgetSync {
     }
 
     /// 小工具畫面上的歌詞現在對不對：歌一樣，而且時間差 3 秒內（跳到下一首後，只比歌名會把「時間差很多」也算成對的）。
-    /// 照它自己的時間表推算；有好幾個小工具的話看最近重算的那個
+    /// 照它自己的時間表推算（iOS 沒照時間表換的話這裡不會知道）；有好幾個小工具的話看最近重算的那個
     func isRight(trackID: String?, startedAt: Date) -> Bool {
         guard let s = shown.values.max(by: { $0.lastTimelineAt < $1.lastTimelineAt }), s.isPlaying,
               let song = s.segment(at: Date()) else { return false }

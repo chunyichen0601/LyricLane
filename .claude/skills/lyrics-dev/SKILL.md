@@ -17,7 +17,7 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
                      reschedule()：DispatchSource 計時器在下一句觸發
                        ├─ App 畫面（currentIndex）
                        ├─ 即時動態（activityIndex，提早 activityLead 秒）
-                       └─ CarPlay 小工具（SharedStore 整首時間表）
+                       └─ CarPlay 小工具（這首＋接下來 3 首的時間表；見 carplay-dev 鐵則 10）
 ```
 
 ## 播放位置：規則
@@ -43,7 +43,7 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
 - 位置 = `anchorProgress + (now − anchorDate)`（播放中）。不要每句去問 Spotify。
 - `reschedule()` 用 `DispatchSource`（`.strict`、2 ms leeway）在**下一個邊界**叫醒：畫面的下一句或即時動態的下一句（提早 `activityLead`），取早的。
 - 計時器晚 > 1.5 秒會記「App 被系統暫停過」，保留這個診斷。
-- 使用者微調 `AppSettings.offsetMs`（正值 = 提早，預設 0，範圍 ±1500；以前預設 +150 跟即時動態的提早量重複算，歌詞偏快）。所有位置計算都要加上它：`position() + offsetMs / 1000`。小工具用 `SharedStore.NowPlaying.offset + lead`。
+- 使用者微調 `AppSettings.offsetMs`（正值 = 提早，預設 0，範圍 ±1500；以前預設 +150 跟即時動態的提早量重複算，歌詞偏快）。所有位置計算都要加上它：`position() + offsetMs / 1000`。小工具用 `NowPlaying.offset + lead`。
 
 ## 歌詞：搜尋與解析（`App/LyricsProvider.swift`）
 
@@ -57,11 +57,12 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
 - LRC 解析（`LRCParser.parse`）：支援 `[offset:]`、一行多個時間標、去掉逐字 `<mm:ss.xx>`；排序後**同時間的多行（原文＋翻譯）合併成一句**。
 - 快取：記憶體＋`Caches/lyrics/<trackURI>.json`。**只快取找到的**；網路失敗或被取消（跳歌）不能記成「找不到」。`forget()` 給重新同步用。
 - **歌詞一律顯示繁體**：`LyricsMatcher.toTraditional`（ICU `Hans-Hant`，逐字轉換，不會換成台灣用語），在 `rebuildLines()` 做（顯示時轉，快取存原文）。設定裡已沒有開關。
-- 防抖：停在同一首 0.35 秒才抓歌詞，連續跳歌時中間的歌不送請求。
+- 防抖：停在同一首 0.35 秒才抓歌詞，連續跳歌時中間的歌不送請求。已經在手機裡的（預抓過）不用等。
 
 ### 預抓（`prefetchUpcoming`）
 
-- 目前這首歌詞載入後等 5 秒，呼叫 `/v1/me/player/queue`，抓接下來 `prefetchCount`（3）首（省電模式不預抓）存進快取。換歌時歌詞秒出、沒訊號也有。
+- 停在這首滿 5 秒，呼叫 `/v1/me/player/queue`，抓接下來 `prefetchCount`（3）首（省電模式不預抓）存進快取。換歌時歌詞秒出、沒訊號也有。
+- 結果也放進 `upcoming`，讓小工具先排好；換歌時清單跟著往前推（`advanceUpcoming`），所以省電或沒訊號時小工具後面還是有歌。紀錄會寫出順序，可以對照佇列準不準。
 - 需要 `user-read-playback-state` scope（已在 `SpotifyAuth.scopes`）。Podcast（沒有歌手）跳過。
 - 下一首換歌時取消重來；已快取的不會重抓（`hasCached`）。
 

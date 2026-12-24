@@ -121,7 +121,8 @@ struct WidgetSchedule: Equatable {
     private(set) var slots: [Slot] = []
     private(set) var segments: [WidgetStatus.Segment] = []
 
-    /// 最多排幾個時間點：每一個 iOS 都要先算好圖，太多會拖慢（也會熱）。先給現在這首，剩下的給後面的歌
+    /// 最多排幾個時間點：每一個 iOS 都要先算好圖，太多會拖慢（也會熱）。先給現在這首，剩下的給後面的歌。
+    /// Apple 沒有寫上限；開發者論壇有人回報約 200 個沒問題、超過 400 個小工具就不更新了（thread 650939）
     static let limit = 180
 
     init(_ np: NowPlaying, now: Date, limit: Int = Self.limit) {
