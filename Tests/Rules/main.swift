@@ -174,10 +174,14 @@ check(trip.playing == 50, "時間往回（新歌的起點比上次檢查早）�
 print(trip.summary)
 
 // MARK: 歌詞斷行
+var known: [String] = [] // 不用系統的斷詞，macOS 和 Linux 的結果才會一樣
+func wrap(_ line: String, _ size: Double = 26) -> LyricsWrap {
+    LyricsWrap(line, size: size) { text in known.flatMap { text.ranges(of: $0) } }
+}
 /// 切成系統不會從中間換行的一塊一塊
 func pieces(_ line: String, _ size: Double = 26) -> [String] {
     var out: [String] = [], joined = false
-    for c in LyricsWrap(line, size: size).text {
+    for c in wrap(line, size).text {
         if c == "\u{2060}" { joined = true; continue }
         if joined || (c.isASCII && c != " " && out.last?.last?.isASCII == true && out.last?.last != " ") { out[out.count - 1].append(c) } else { out.append(String(c)) }
         joined = false
@@ -186,7 +190,6 @@ func pieces(_ line: String, _ size: Double = 26) -> [String] {
 }
 let six = "我們慢慢回家", eleven = "車燈照亮了我們回家的路", two = "車燈照亮前方 我們慢慢走"
 let longest = "這是一句故意寫得很長很長的歌詞，用來看看放不下的時候會不會破圖或是被切掉"
-func wrap(_ line: String, _ size: Double = 26) -> LyricsWrap { LyricsWrap(line, size: size) }
 
 check(wrap(six).lines == 1 && wrap(eleven).lines == 2, "六個字、十一個字：縮一點就少一行，不會剩一個字")
 check(wrap(six, 40).lines == 2 && pieces(six, 40) == ["我們慢", "慢回家"], "字級很大時分兩行：三個字、三個字")
@@ -199,6 +202,9 @@ check(wrap("Unforgettable", 40).size < 27 && wrap("Unforgettable").size > 25, "�
 check(wrap("The road is long").text == "The road is long" && wrap("The road is long").size == 26, "一般英文不受影響")
 check([six, eleven, two, longest, "嘿", "♪ 回家的路", "我愛你 baby", "사랑해 너를"].allSatisfy { wrap($0).text.replacingOccurrences(of: "\u{2060}", with: "") == $0 }, "只加記號，不改歌詞內容")
 check(wrap("").lines == 1 && wrap("").text.isEmpty && LyricsWrap.glue("").isEmpty, "空白歌詞不會出錯")
+known = ["車燈", "照亮", "我們", "回家", "昨天", "晚上", "下", "很大", "雨"]
+check(pieces(eleven) == ["車燈照亮了", "我們", "回家的路"], "照詞換行，「的、了」跟著前一個字")
+check(pieces("昨天晚上下了一場很大的雨") == ["昨天晚上", "下了", "一", "場", "很大的雨"], "詞不會從中間拆開，單獨一個字的詞不影響")
 
 print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
 exit(failures == 0 ? 0 : 1)

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(NaturalLanguage)
+import NaturalLanguage
+#endif
 
 /// 歌詞怎麼斷行（純計算，Tests/Rules 有測）。
 /// 系統只會把一行塞滿再換下一行：置中之後很容易剩一個字自己一行，或把詞、英文單字從中間拆開。
@@ -13,11 +16,11 @@ struct LyricsWrap {
     /// 小工具扣掉邊距大約這麼寬（pt）。即時動態比較寬，實際放不放得下由系統再調整
     private static let width = 134.0
 
-    init(_ line: String, size wanted: Double) {
+    init(_ line: String, size wanted: Double, words: Words = LyricsWrap.systemWords) {
         let parts = line.split(whereSeparator: \.isWhitespace)
         // 兩三段短的中文（「車燈照亮前方 我們慢慢走」）：一段一行，在空格換行
         let phrases = (2...3).contains(parts.count) && parts.allSatisfy { Self.isWide($0.first!) && Self.width(of: $0) <= 7 }
-        text = Self.glue(line, whole: phrases)
+        text = Self.glue(line, whole: phrases, words: words)
 
         if phrases {
             lines = parts.count
@@ -33,16 +36,47 @@ struct LyricsWrap {
         size = min(wanted, Self.width / max(1, solid.map { Self.width(of: $0) }.max() ?? 1))
     }
 
-    /// 每段中文的頭三個字、尾三個字不拆開，最後一行才不會只剩一個字。whole = 整段都不拆
-    static func glue(_ line: String, whole: Bool = false) -> String {
+    /// 在不該換行的字中間加記號：同一個詞、「的、了」這些字的前面，還有每段的頭三個字、尾三個字
+    /// （最後一行才不會只剩一個字）。whole = 整段都不拆
+    static func glue(_ line: String, whole: Bool = false, words: Words = LyricsWrap.systemWords) -> String {
         line.split(whereSeparator: \.isWhitespace).map { part in
-            let c = Array(part)
+            guard part.contains(where: isWide) else { return String(part) } // 英文本來就只在空格換行
+            let c = Array(part), inWord = whole ? [] : insideWords(String(part), words)
             return c.indices.reduce(into: "") { out, i in
                 out.append(c[i])
                 guard i + 1 < c.count, isWide(c[i]), isWide(c[i + 1]) else { return }
-                if whole || i < 2 || i + 3 >= c.count { out += "\u{2060}" }
+                if whole || i < 2 || i + 3 >= c.count || inWord.contains(i) || trailing.contains(c[i + 1]) { out += "\u{2060}" }
             }
         }.joined(separator: " ")
+    }
+
+    /// 跟著前一個字、不放在行首的字
+    private static let trailing: Set<Character> = Set("的了嗎呢吧啊呀喔哦著過地得們")
+
+    /// 第幾個字跟它的下一個字是同一個詞
+    private static func insideWords(_ text: String, _ words: Words) -> Set<Int> {
+        words(text).reduce(into: []) { out, word in
+            let start = text.distance(from: text.startIndex, to: word.lowerBound)
+            let count = text.distance(from: word.lowerBound, to: word.upperBound)
+            if (2...4).contains(count) { out.formUnion(start..<(start + count - 1)) }
+        }
+    }
+
+    /// 斷詞：把一段字切成一個一個詞
+    typealias Words = (String) -> [Range<String.Index>]
+
+    /// iPhone 內建的斷詞（車燈|照亮|了|我們|回家|的|路）：第一次約 40 ms、多用 1 MB 記憶體，之後幾乎不花時間。
+    /// 只有測試會換成固定的詞；Linux 沒有這個功能，就只靠上面其他規則
+    static func systemWords(_ text: String) -> [Range<String.Index>] {
+        #if canImport(NaturalLanguage)
+        let tokenizer = NLTokenizer(unit: .word)
+        let japanese = text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
+        tokenizer.setLanguage(japanese ? .japanese : .traditionalChinese)
+        tokenizer.string = text
+        return tokenizer.tokens(for: text.startIndex..<text.endIndex)
+        #else
+        return []
+        #endif
     }
 
     /// 大約幾個中文字寬（英文照 SF Rounded 粗體實際畫出來的寬度估）

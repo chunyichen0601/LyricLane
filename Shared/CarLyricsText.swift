@@ -63,10 +63,27 @@ struct CarLyricsText: View {
     }
 
     private func side(_ text: String, size: Double, opacity: Double) -> some View {
-        Text(text.isEmpty ? " " : LyricsWrap.glue(text))
-            .font(.system(size: size, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(opacity))
-            .lineLimit(2)
-            .minimumScaleFactor(min(0.7, 10 / size))
+        WholeHeight {
+            Text(text.isEmpty ? " " : LyricsWrap.glue(text))
+                .font(.system(size: size, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(opacity))
+                .lineLimit(2)
+                .minimumScaleFactor(min(0.7, 10 / size))
+        }
+    }
+}
+
+/// 只給文字整數的高度。高度有小數時，系統縮小文字會量得比畫出來的寬，字就偏左
+private struct WholeHeight: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(whole(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: whole(proposal))
+    }
+
+    private func whole(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width, height: proposal.height.map { $0.isFinite ? $0.rounded(.down) : $0 })
     }
 }
