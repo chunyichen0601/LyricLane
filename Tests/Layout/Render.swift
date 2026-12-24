@@ -34,6 +34,9 @@ struct Sample: Identifiable {
                next: "Headlights humming all night long", title: "The Long Way Home", artist: "Sample Band"),
         Sample(id: "很長", previous: "這一句的上一句也非常非常長，長到兩行都不一定放得下才對",
                line: "這是一句故意寫得很長很長的歌詞，用來看看放不下的時候會不會破圖或是被切掉", next: "下一句同樣也很長，看看會不會把本句擠歪或是跑出框外去"),
+        Sample(id: "很長的英文", previous: "We packed the whole night into the trunk and left the map behind",
+               line: "And every mile of highway sings a little softer when you fall asleep beside me",
+               next: "Tell me when we cross the river", title: "The Long Way Home", artist: "Sample Band"),
         Sample(id: "前奏", previous: "", line: "♪ 回家的路", next: "車窗外的燈一盞一盞往後退"),
     ]
 

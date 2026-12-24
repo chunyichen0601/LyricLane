@@ -4,7 +4,7 @@ import SwiftUI
 /// CarPlay 即時動態、CarPlay 小工具、設定頁的預覽共用這一份，看起來才會一樣。
 ///
 /// - 本句固定在正中間：上下兩塊一樣高，上一句貼著本句的上緣、下一句貼著下緣，換句時本句不會上下跳
-/// - 空間先給本句，放不下就縮小，絕不截斷；剩下的空間夠的話，上一句／下一句會折成兩行
+/// - 空間先給本句。放不下就縮小，最小約 10 pt，寧可小也不要切掉；剩下的空間夠的話，上一句／下一句會折成兩行
 ///
 /// 不用 .blur：小工具的每個時間點都要預先算圖，模糊濾鏡很吃資源；改用透明度區分層次
 struct CarLyricsText: View {
@@ -25,8 +25,8 @@ struct CarLyricsText: View {
             Text(line)
                 .font(.system(size: size, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)
-                .lineLimit(3)
-                .minimumScaleFactor(0.4)
+                .lineLimit(isLong ? 4 : 3)
+                .minimumScaleFactor(min(0.4, 10 / size))
                 .allowsTightening(true)
                 .layoutPriority(1)
 
@@ -34,6 +34,11 @@ struct CarLyricsText: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 特別長的句子多給一行，字才不會縮得跟上下句一樣小。寬度用「幾個中文字」估，英文字母約半個
+    private var isLong: Bool {
+        line.reduce(0.0) { $0 + ($1.isASCII ? 0.55 : 1) } > 30
     }
 
     @ViewBuilder
@@ -65,6 +70,6 @@ struct CarLyricsText: View {
             .font(.system(size: size, weight: .semibold, design: .rounded))
             .foregroundStyle(.white.opacity(opacity))
             .lineLimit(2)
-            .minimumScaleFactor(0.7)
+            .minimumScaleFactor(min(0.7, 10 / size))
     }
 }
