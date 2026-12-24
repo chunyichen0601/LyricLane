@@ -172,7 +172,7 @@ struct CarLyricsView: View {
             Image(systemName: "music.note")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(Color(red: 0.12, green: 0.84, blue: 0.38))
-            // 歌名、歌手各一行：高度跟右邊的按鈕一樣，不佔歌詞的空間
+            // 歌名、歌手各一行：跟右邊的按鈕差不多高，幾乎不佔歌詞的空間
             VStack(alignment: .leading, spacing: 0) {
                 Text(entry.title)
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
