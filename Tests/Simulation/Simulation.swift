@@ -47,7 +47,10 @@ struct Simulation {
         setvbuf(stdout, nil, _IOLBF, 0)
         try cacheLyrics("spotify:track:one")
         try cacheLyrics("spotify:track:two")
-        if let dir = SharedStore.containerURL { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        // App Group 的資料夾在 macOS 上可能是共用的，幾組同時跑會互相蓋掉小工具的資料
+        let shared = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("group")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        SharedStore.containerURL = shared
         EnergyMonitor.readThermalState = { thermal }
         AppSettings.shared.preferEnergySaving = false
         AppSettings.shared.offsetMs = 0

@@ -30,9 +30,8 @@ enum SharedStore {
 
     static var isAvailable: Bool { containerURL != nil }
 
-    static var containerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
-    }
+    /// 只有模擬測試會改（幾組同時跑，各用各的資料夾）
+    nonisolated(unsafe) static var containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
 
     // 用「檔案」而不是 UserDefaults 交換資料：
     // UserDefaults 跨程式（App ↔ 小工具）可能讀到快取的舊值，檔案每次讀都是最新的。
