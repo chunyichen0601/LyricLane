@@ -1,13 +1,12 @@
 import ActivityKit
 import Foundation
-import WidgetKit
 import UIKit
 
 /// 核心同步引擎：
 /// 1. 優先用 App Remote 直接向手機上的 Spotify App 取得播放位置（本機、事件推送、幾乎零延遲）
 /// 2. 連不上時退回 Web API；因為伺服器回報的進度「只會落後、不會超前」，只接受往前的修正
 /// 3. 在本機用「錨點 + 經過時間」推算目前位置，用精準計時器在每句的時間點換句
-/// 4. 每首歌把整首時間表交給 CarPlay 小工具，讓它自己照表換句
+/// 4. 把這首＋接下來幾首的時間表交給 CarPlay 小工具，讓它自己照表換句、換歌（WidgetSync）
 ///
 /// 省電（手機過熱的對策，規則在 EnergyPolicy.swift）：
 /// - 對準之後拉長輪詢間隔；恢復播放、暫停靠本機偵測聲音，不靠一直打網路
@@ -28,6 +27,10 @@ final class SyncEngine: ObservableObject {
     @Published private(set) var isDirect = false
     @Published private(set) var resyncPhase: ResyncPhase = .idle
     @Published private(set) var widgetReloads = 0
+    /// 這一趟（開始同步到停止）與上一趟，車上看不看得到對的歌詞
+    private(set) var trip: TripStats?
+    private(set) var lastTrip = UserDefaults.standard.data(forKey: "lastTrip")
+        .flatMap { try? JSONDecoder().decode(TripStats.self, from: $0) }
 
     enum ResyncPhase: Equatable {
         case idle
@@ -46,7 +49,10 @@ final class SyncEngine: ObservableObject {
     private let remote = SpotifyRemote()
     private let provider = LyricsProvider()
     private let activity = LiveActivityManager()
+    private let widget = WidgetSync()
     private var rawLines: [LyricLine] = []
+    /// 還在找這首的歌詞
+    private var lyricsLoading = false
 
     // 計時錨點：在 anchorDate 這個時間，歌曲播放到 anchorProgress 秒
     private var anchorProgress = 0.0
@@ -61,12 +67,16 @@ final class SyncEngine: ObservableObject {
     private var activityIndex = -1
     /// 使用者有開即時動態：被滑掉／超過 8 小時被系統結束後，下次回到前景自動重開
     private var wantsActivity = false
+    /// 應該有即時動態但不見了：小工具顯示「點一下重開」（App 在背景時不能自己開新的，要使用者按按鈕）
+    private var activityLost = false
     /// Web API 連續回報「沒有播放」的次數（播放中第一次不算數）
     private var idleStreak = 0
     /// Web API 連續失敗的次數（用來拉長重試間隔）
     private var errorStreak = 0
-    /// 從什麼時候開始沒在播放（暫停或沒有歌）；播放中是 nil
+    /// 從什麼時候開始沒在播放（暫停或沒有歌）；播放中是 nil。給自動休眠用，使用者回來時會重新算
     private var idleSince: Date?
+    /// 從什麼時候開始暫停；播放中是 nil
+    private var pausedAt: Date?
     /// 這次同步期間有沒有接過 CarPlay（在車上暫停久一點才休眠）
     private var inCar = false
     /// 在這個時間之前問密一點（剛發現暫停、對時不準）
@@ -77,11 +87,25 @@ final class SyncEngine: ObservableObject {
     /// 輪詢間隔中的小睡；要立刻再問一次時把它叫醒
     private var napTask: Task<Void, Never>?
     private var pollRequested = false
+    /// 問完 Spotify 幾次了（小工具上的按鈕要等問完才返回）
+    private var pollsDone = 0
     private let energy = EnergyMonitor.shared
     private var prefetchTask: Task<Void, Never>?
     private var lastDiagSummaryAt = Date.distantPast
     /// 上次送給即時動態的歌曲起點（避免整秒來回跳造成多餘的更新）
     private var lastActivityTrackStart: Date?
+
+    /// 接下來會播的歌（歌詞已經在手機裡），小工具先排好，唱完自己接下去
+    private var upcoming: [NowPlaying.Song] = []
+    /// upcoming 是接在哪一首後面
+    private var upcomingAfter: String?
+    /// 接下來的歌準備好了，或這次不抓
+    private var aheadReady = false
+    /// 真正換歌、開始同步、拖進度的時間：小工具等穩定一下才刷新
+    private var unsettledAt = Date.distantPast
+    /// 上次收到播放狀態的時間。背景中隔一陣子才問一次，換歌一定是在這之後發生的
+    private var lastSeenAt = Date.distantPast
+    private var tripLoggedAt = Date.distantPast
 
     /// 即時動態提早送出的秒數。
     /// activity.update 回傳不代表已經顯示，系統還要傳遞、重畫；不提早的話畫面會慢一點。
@@ -97,7 +121,8 @@ final class SyncEngine: ObservableObject {
 
     private var pollTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
-    private var widgetTask: Task<Void, Never>?
+    /// 在 App 裡拖字級、快慢的滑桿時，停下來才刷新小工具
+    private var settingsTask: Task<Void, Never>?
     private var lineTimer: DispatchSourceTimer?
 
     init(auth: SpotifyAuth) {
@@ -108,11 +133,22 @@ final class SyncEngine: ObservableObject {
             self?.publish(\.status, snap.isPlaying ? "同步中" : "已暫停")
         }
         remote.onStatusChange = { [weak self] _ in self?.updateSourceLabel() }
-        activity.onEnded = { [weak self] in
-            self?.activityRunning = false
-            let bg = UIApplication.shared.applicationState != .active
-            DiagLog.log("即時動態已結束（被滑掉或系統收掉\(bg ? "，App 在背景" : "")）：在 CarPlay 小工具按 ↻ 或打開 App 會重開")
+        activity.onEnded = { [weak self] summary in
+            guard let self else { return }
+            self.activityRunning = false
+            // 原本有開、不是我們關的 → 之後要能重開（App 重開後接手的即時動態也算）
+            self.wantsActivity = true
+            // 在 iOS 設定裡關掉的話，叫使用者點小工具也沒用
+            self.activityLost = ActivityAuthorizationInfo().areActivitiesEnabled
+            DiagLog.log("⚠️ 即時動態不見了（被滑掉或系統收掉）：\(summary)。當時 \(self.deviceState)。點小工具的歌詞、或打開 App 會重開")
+            self.syncWidget()
         }
+        widget.onRequest = { [weak self] in
+            self?.widgetReloads += 1
+            self?.energy.widgetReloads += 1
+            self?.trip?.requests += 1
+        }
+        widget.onRecompute = { [weak self] in self?.trip?.recomputes += 1 }
         energy.onLevelChange = { [weak self] _ in
             guard let self, self.isRunning else { return }
             // 過熱 → 立刻停掉換句；降溫 → 立刻接回目前這句
@@ -128,6 +164,13 @@ final class SyncEngine: ObservableObject {
 
     /// 使用者現在看得到 App 畫面嗎
     private var inForeground: Bool { UIApplication.shared.applicationState != .background }
+
+    /// 給診斷紀錄用。即時動態消失時如果螢幕是關著的，就不可能是使用者滑掉的（「亮著」不一定準，見 DarwinState）
+    private var deviceState: String {
+        let screen = DarwinState.screenOff.map { $0 ? "螢幕關著" : "螢幕亮著" } ?? "螢幕不明"
+        return "App 在\(inForeground ? "前景" : "背景")、\(screen)、\(UIApplication.shared.isProtectedDataAvailable ? "已解鎖" : "鎖定中")、"
+            + "\(KeepAlive.isCarPlayRoute ? "CarPlay 有接" : "沒接 CarPlay")、溫度\(EnergyMonitor.describe(energy.thermal))"
+    }
 
     func position(at date: Date = Date()) -> Double {
         playing ? anchorProgress + date.timeIntervalSince(anchorDate) : anchorProgress
@@ -164,6 +207,12 @@ final class SyncEngine: ObservableObject {
         errorStreak = 0
         lastOtherAudio = nil
         pollRequested = false
+        unsettledAt = Date()
+        lastSeenAt = Date()
+        if trip == nil {
+            trip = TripStats(at: Date())
+            tripLoggedAt = Date()
+        }
         LocationKeepAlive.shared.start()
         updateKeepAlive()
         isRunning = true
@@ -171,6 +220,7 @@ final class SyncEngine: ObservableObject {
             while !Task.isCancelled {
                 // 回傳 nil = 自動休眠了，不用再問
                 guard let delay = await self?.pollOnce(), !Task.isCancelled else { return }
+                self?.pollsDone += 1
                 await self?.waitForNextPoll(delay)
             }
         }
@@ -191,6 +241,7 @@ final class SyncEngine: ObservableObject {
             await nap(min(left, Self.localCheckInterval))
             guard !Task.isCancelled else { return }
             updateKeepAlive()
+            syncWidget()
             if playbackSeemsChanged() {
                 boost()
                 break
@@ -269,18 +320,23 @@ final class SyncEngine: ObservableObject {
             if reopen { startActivity() }
             return false
         }
-        SharedStore.markClosed(message: "已休眠，打開 LyricLane 繼續")
-        WidgetCenter.shared.reloadAllTimelines()
-        lastWidgetSignature = nil
-        stop()
+        stop(message: "已休眠，打開 LyricLane 繼續")
         status = "太久沒播放，已自動休眠"
         return true
     }
 
-    func stop() {
+    /// - message: 小工具上改顯示這句（它已經排好後面幾首，不改的話會自己跑十幾分鐘）
+    func stop(message: String = "LyricLane 已關閉") {
         DiagLog.log("停止背景同步")
+        finishTrip()
         pollTask?.cancel()
         pollTask = nil
+        lyricsTask?.cancel()
+        prefetchTask?.cancel()
+        settingsTask?.cancel()
+        clearTrack() // 下次開始時重新來過，不要先閃一下上一趟的舊歌詞
+        upcoming = []
+        upcomingAfter = nil
         inCar = false
         lineTimer?.cancel()
         lineTimer = nil
@@ -288,8 +344,23 @@ final class SyncEngine: ObservableObject {
         KeepAlive.shared.stop()
         LocationKeepAlive.shared.stop()
         isRunning = false
+        widget.close(message: message)
         status = "已停止"
         updateSourceLabel()
+    }
+
+    /// 忘掉目前的歌與計時狀態
+    private func clearTrack() {
+        track = nil
+        rawLines = []
+        lines = []
+        currentIndex = -1
+        activityIndex = -1
+        lyricsStatus = ""
+        lyricsLoading = false
+        behindStreak = 0
+        lastDriftMs = 0
+        setAnchor(0, Date(), false)
     }
 
     func startActivity() {
@@ -297,18 +368,22 @@ final class SyncEngine: ObservableObject {
             try activity.start(state: makeState())
             activityRunning = true
             wantsActivity = true
+            activityLost = false
             reschedule() // 只用小工具時沒有換句計時器，從現在開始要有
             if !ActivityAuthorizationInfo().frequentPushesEnabled {
                 DiagLog.log("⚠️ 「更頻繁更新」沒開：設定 › LyricLane › 即時動態 › 更頻繁更新")
             }
         } catch {
             activityRunning = false
+            activityLost = ActivityAuthorizationInfo().areActivitiesEnabled
             status = "無法啟動即時動態：\(error.localizedDescription)"
+            DiagLog.log("\(status)（\(deviceState)）")
         }
     }
 
     func endActivity() {
         wantsActivity = false
+        activityLost = false
         activity.end()
         activityRunning = false
     }
@@ -320,15 +395,42 @@ final class SyncEngine: ObservableObject {
         inCar = true
         if pollTask == nil { start() } else { pollNow() }
         if AppSettings.shared.autoLiveActivity || wantsActivity { startActivity() }
-        publishWidget(force: true)
+        // 小工具不在這裡刷：還不知道在播什麼，刷了只是浪費 iOS 給的次數，等歌停穩、歌詞齊了再刷
         return true
     }
 
     func stopFromIntent() {
         endActivity()
         stop()
-        SharedStore.markClosed()
-        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// 小工具上的 ↻：重新同步，等新資料存好才返回。
+    /// 按鈕執行完 iOS 保證會重算一次小工具（不計次數），太早返回的話它只會讀到舊資料
+    func resyncFromWidget() async {
+        widget.hold()
+        resync()
+        while isResyncing { try? await Task.sleep(nanoseconds: 100_000_000) } // 最多 8 秒，見 resync()
+        widget.save(makeNowPlaying())
+        widget.hold()
+    }
+
+    /// 在小工具上點歌詞：馬上問一次 Spotify；即時動態不見了就重開（按按鈕時 iOS 允許在背景開）。
+    /// 比 ↻ 輕：不丟掉歌詞快取，沒訊號時歌詞還在
+    func refreshFromWidget() async {
+        guard auth.isLoggedIn else { return }
+        DiagLog.log("在小工具上點了歌詞：立刻更新\(activityLost ? "、重開即時動態" : "")（\(deviceState)）")
+        widget.hold()
+        idleSince = nil
+        let before = pollsDone
+        if pollTask == nil { start() } else { pollNow() }
+        if !activity.isActive, wantsActivity || AppSettings.shared.autoLiveActivity { startActivity() }
+        // 等到問完 Spotify、歌詞也到了；最多 6 秒
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline, pollsDone == before || lyricsLoading {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        widget.save(makeNowPlaying())
+        widget.hold()
     }
 
     /// 重新同步：歌詞卡住、不同步、抓錯歌詞時用。整套流程重來，不只是刷新畫面。
@@ -343,7 +445,7 @@ final class SyncEngine: ObservableObject {
 
         // 1. 停掉所有進行中的工作
         lyricsTask?.cancel()
-        widgetTask?.cancel()
+        prefetchTask?.cancel()
         lineTimer?.cancel()
         lineTimer = nil
         pollTask?.cancel()
@@ -355,15 +457,7 @@ final class SyncEngine: ObservableObject {
 
         // 3. 丟掉這首歌的歌詞快取與所有計時狀態
         if let id = track?.trackID { provider.forget(id) }
-        track = nil
-        rawLines = []
-        lines = []
-        currentIndex = -1
-        activityIndex = -1
-        lyricsStatus = ""
-        behindStreak = 0
-        lastDriftMs = 0
-        setAnchor(0, Date(), false)
+        clearTrack()
 
         // 4. 重建背景執行，立刻重新抓目前播放的歌（第一輪馬上執行，不用等）
         if KeepAlive.shared.isRunning { KeepAlive.shared.restart() }
@@ -422,7 +516,17 @@ final class SyncEngine: ObservableObject {
 
     func settingsChanged() {
         reschedule()
-        publishWidget(force: true)
+        guard isRunning else { return }
+        let np = makeNowPlaying()
+        widget.save(np)
+        // 在背景改設定 = 按了小工具上的 🐢🐇，執行完 iOS 自己會重算
+        guard inForeground else { return widget.hold() }
+        settingsTask?.cancel()
+        settingsTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.widget.reloadNow(self.makeNowPlaying(), audio: KeepAlive.shared.isRunning)
+        }
     }
 
     // MARK: - 取得播放位置
@@ -510,6 +614,34 @@ final class SyncEngine: ObservableObject {
         if activityRunning { DiagLog.log(activity.diagSummary()) }
         energy.activityUpdates = activity.takeSentCount()
         DiagLog.log(energy.summary())
+        // App 可能在路上被系統結束，來不及寫這趟的總結：每 10 分鐘先寫一次
+        if Date().timeIntervalSince(tripLoggedAt) > 600 { logTrip("📊 到目前為止") }
+    }
+
+    // MARK: - 每趟統計
+
+    /// 從 date 開始是現在這個狀態（之前的時間照上次記的狀態算）
+    private func updateTrip(at date: Date = Date()) {
+        guard trip != nil else { return }
+        let startedAt = anchorDate.addingTimeInterval(-anchorProgress)
+        trip?.change(to: .init(playing: playing && track != nil,
+                               widget: widget.isRight(trackID: track?.trackID, startedAt: startedAt),
+                               activity: activityRunning), at: date)
+    }
+
+    private func logTrip(_ title: String) {
+        guard let trip, trip.isWorthKeeping else { return }
+        tripLoggedAt = Date()
+        lastTrip = trip
+        UserDefaults.standard.set(try? JSONEncoder().encode(trip), forKey: "lastTrip")
+        DiagLog.log("\(title)：\(trip.summary)")
+    }
+
+    /// 停止同步、App 被關閉時呼叫
+    func finishTrip() {
+        updateTrip()
+        logTrip("📊 這趟")
+        trip = nil
     }
 
     private func tryConnectRemote() async {
@@ -550,13 +682,9 @@ final class SyncEngine: ObservableObject {
         idleStreak += 1
         if status != "目前沒有播放" { DiagLog.log("Spotify 目前沒有播放") }
         publish(\.status, "目前沒有播放")
-        if playing {
-            anchorProgress = position()
-            anchorDate = Date()
-            playing = false
-        }
+        if playing { setAnchor(position(), Date(), false) }
         reschedule()
-        publishWidget()
+        syncWidget()
         finishResyncIfNeeded()
         return await idleDelay()
     }
@@ -564,6 +692,7 @@ final class SyncEngine: ObservableObject {
     /// trusted = true：來自 App Remote（本機，準確）
     /// trusted = false：來自 Web API（伺服器資料可能是舊的，只會讓進度看起來「落後」）
     private func ingest(_ snap: PlaybackSnapshot, trusted: Bool) {
+        defer { lastSeenAt = Date() }
         let progress = Double(snap.progressMs) / 1000
         if inForeground { publish(\.latencyMs, Int((snap.latency * 1000).rounded())) }
 
@@ -587,9 +716,14 @@ final class SyncEngine: ObservableObject {
             lines = []
             currentIndex = -1
             activityIndex = -1
+            // 真正換歌的時間：這首從頭播的話就是它的起點，但不會早於上次看到舊歌的時候
+            unsettledAt = max(lastSeenAt, anchorDate.addingTimeInterval(-anchorProgress))
+            if snap.trackID != upcomingAfter { trip?.songs += 1 } // 重新同步時還是同一首，不重複算
+            advanceUpcoming(to: snap.trackID)
+            updateTrip(at: unsettledAt)
             loadLyrics(for: snap)
             reschedule()
-            publishWidget(after: 4) // 一首歌只刷一次：等歌詞抓到；抓不到最多等 4 秒
+            syncWidget()
             return
         }
 
@@ -643,13 +777,18 @@ final class SyncEngine: ObservableObject {
             DiagLog.log("重新對時：誤差 \(driftMs) ms（\(trusted ? "直連" : "網路")\(snap.isPlaying ? "" : "，暫停")）")
         }
         reschedule()
-        if reanchored { publishWidget() }
+        if reanchored {
+            // 拖了進度、恢復播放：前幾筆位置常常還會修正，小工具等它穩定再刷
+            if abs(drift) > 1 || snap.isPlaying != playingBefore { unsettledAt = Date() }
+            syncWidget()
+        }
     }
 
     private func setAnchor(_ progress: Double, _ date: Date, _ isPlaying: Bool) {
         anchorProgress = progress
         anchorDate = date
         playing = isPlaying
+        pausedAt = isPlaying ? nil : (pausedAt ?? Date())
     }
 
     // MARK: - 歌詞
@@ -660,20 +799,26 @@ final class SyncEngine: ObservableObject {
         // Podcast 不會有同步歌詞，不要浪費十幾次請求去找
         if snap.trackID.hasPrefix("spotify:episode") {
             lyricsStatus = "Podcast 沒有歌詞"
+            lyricsLoading = false
+            aheadReady = true
             finishResyncIfNeeded()
             return
         }
         lyricsStatus = "載入歌詞中…"
+        lyricsLoading = true
         lyricsTask = Task { [weak self] in
-            // 防抖：停在同一首 0.35 秒才開始抓歌詞；連續跳歌時中間的歌都不會送出請求
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard let self, !Task.isCancelled else { return }
+            guard let self else { return }
+            // 防抖：停在同一首 0.35 秒才開始抓歌詞；連續跳歌時中間的歌都不會送出請求。
+            // 已經在手機裡的（預抓過）不用連網路，馬上顯示
+            if !self.provider.hasCached(snap.trackID) { try? await Task.sleep(nanoseconds: 350_000_000) }
+            guard !Task.isCancelled else { return }
             let t0 = Date()
             var found = await self.provider.lyrics(for: snap)
             // 沒訊號：隔 20、40、60 秒再試，不要一直重試（訊號差時無線電最耗電）
             for retry in 1...3 where found.networkFailed {
                 guard !Task.isCancelled, self.track?.trackID == snap.trackID else { return }
                 self.lyricsStatus = "訊號不好，稍後再找歌詞"
+                self.lyricsLoading = false
                 self.reschedule()
                 self.finishResyncIfNeeded()
                 try? await Task.sleep(for: .seconds(20 * retry), tolerance: .seconds(3))
@@ -686,9 +831,10 @@ final class SyncEngine: ObservableObject {
                         : "歌詞載入：\(result.count) 句（\(Int(Date().timeIntervalSince(t0) * 1000)) ms）")
             self.rawLines = result
             self.lyricsStatus = result.isEmpty ? "找不到同步歌詞" : ""
+            self.lyricsLoading = false
             self.rebuildLines()
             self.reschedule()
-            self.publishWidget(after: 0.2) // 歌詞到了就刷（會取消上面那個 4 秒的）
+            self.syncWidget() // 先存檔：iOS 可能剛好輪到之前排隊的刷新
             self.finishResyncIfNeeded()
             self.prefetchUpcoming(after: snap.trackID)
         }
@@ -699,30 +845,65 @@ final class SyncEngine: ObservableObject {
         lines = rawLines.map { LyricLine(time: $0.time, text: LyricsMatcher.toTraditional($0.text)) }
     }
 
-    /// 預抓 Spotify 播放佇列裡接下來幾首的歌詞（存進快取）。
+    /// 換歌了：接下來的清單跟著往前推。這樣沒訊號、或手機燙不預抓時，小工具後面還是有歌可以接
+    private func advanceUpcoming(to id: String) {
+        aheadReady = false
+        guard id != upcomingAfter else { return } // 重新同步：還是同一首
+        if let i = upcoming.firstIndex(where: { $0.id == id }) { upcoming.removeFirst(i + 1) } else { upcoming = [] }
+        upcomingAfter = id
+    }
+
+    /// 預抓 Spotify 播放佇列裡接下來幾首的歌詞（存進快取，也交給小工具先排好）。
     /// 換歌時歌詞馬上就有，開到沒訊號的地方也不會斷。
-    /// 等 5 秒再開始：連續跳歌時不要每首都去問。
+    /// 停在這首滿 5 秒才開始：連續跳歌時不要每首都去問。
     private func prefetchUpcoming(after trackID: String) {
         prefetchTask?.cancel()
         prefetchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard let self, !Task.isCancelled, self.track?.trackID == trackID else { return }
+            guard let self else { return }
             // 手機燙的時候不預抓，換歌時再抓就好
-            guard self.energy.level == .normal else { return }
-            self.energy.networkRequests += 1
-            guard let upcoming = try? await self.client.queue(limit: Self.prefetchCount + 1) else { return }
-            var cached = 0, fetched = 0, missing = 0
-            for song in upcoming where song.trackID != trackID {
-                if Task.isCancelled { return }
-                let had = self.provider.hasCached(song.trackID)
-                let result = await self.provider.lyrics(for: song)
-                if result.networkFailed { return } // 沒訊號，不要硬抓
-                if had { cached += 1 } else if result.lines.isEmpty { missing += 1 } else { fetched += 1 }
+            if self.energy.level == .normal {
+                guard await self.stayed(on: trackID, for: 5) else { return }
+                await self.fetchUpcoming(after: trackID)
+                guard !Task.isCancelled, self.track?.trackID == trackID else { return }
             }
-            if !Task.isCancelled, cached + fetched + missing > 0 {
-                DiagLog.log("預抓歌詞：接下來 \(cached + fetched + missing) 首，已有 \(cached)、新抓 \(fetched)、找不到 \(missing)")
-            }
+            self.aheadReady = true
+            self.syncWidget() // 先存檔
+            // 停滿的那一刻就檢查要不要刷新，不用等下一輪本機檢查
+            guard await self.stayed(on: trackID, for: WidgetPolicy.settle) else { return }
+            self.syncWidget()
         }
+    }
+
+    /// 等到停在這首滿幾秒；中途換歌了就回傳 false
+    private func stayed(on trackID: String, for seconds: Double) async -> Bool {
+        try? await Task.sleep(for: .seconds(max(0, seconds - Date().timeIntervalSince(unsettledAt))))
+        return !Task.isCancelled && track?.trackID == trackID
+    }
+
+    private func fetchUpcoming(after trackID: String) async {
+        energy.networkRequests += 1
+        guard let queue = try? await client.queue(limit: Self.prefetchCount + 1) else { return }
+        var ahead: [NowPlaying.Song] = []
+        var cached = 0, fetched = 0, missing = 0, offline = false
+        for song in queue.filter({ $0.trackID != trackID }).prefix(Self.prefetchCount) {
+            if Task.isCancelled { return }
+            let had = provider.hasCached(song.trackID)
+            let result = await provider.lyrics(for: song)
+            if result.networkFailed { offline = true; break } // 沒訊號，不要硬抓
+            if had { cached += 1 } else if result.lines.isEmpty { missing += 1 } else { fetched += 1 }
+            ahead.append(.init(id: song.trackID, title: song.title, artist: song.artist,
+                               duration: Double(song.durationMs) / 1000, lines: Self.widgetLines(result.lines)))
+        }
+        guard !Task.isCancelled, track?.trackID == trackID else { return }
+        if !offline || !ahead.isEmpty { upcoming = ahead } // 一首都沒抓到：沿用上次佇列剩下的
+        guard !ahead.isEmpty else { return }
+        // 記下順序：之後可以對照「小工具先排好的下一首」準不準
+        DiagLog.log("預抓歌詞：接下來 \(ahead.count) 首（\(ahead.map(\.title).joined(separator: " → "))），"
+                    + "已有 \(cached)、新抓 \(fetched)、找不到 \(missing)")
+    }
+
+    private static func widgetLines(_ raw: [LyricLine]) -> [NowPlaying.Line] {
+        raw.map { .init(time: $0.time, text: LyricsMatcher.toTraditional($0.text)) }
     }
 
     // MARK: - 精準計時
@@ -800,86 +981,42 @@ final class SyncEngine: ObservableObject {
         return Date().addingTimeInterval(max(0, lines[idx + 1].time - pos) + 10)
     }
 
-    /// 把整首歌的時間表交給 CarPlay 小工具。
-    ///
-    /// iOS 會限制 App 要求小工具刷新的次數，用完了系統就不理會，小工具就會卡在舊歌。
-    /// 所以這裡盡量省：
-    /// - 每首歌只刷一次（等歌詞抓到才刷）
-    /// - 連續跳歌時只刷最後停下的那首（防抖）
-    /// - 播放位置只差一點點（< 0.5 秒）的對時，不刷
-    private func publishWidget(after delay: Double = 0.4, force: Bool = false) {
-        var delay = delay
-        // 同一首歌的對時修正：至少隔 widgetMinInterval 秒才刷一次。
-        // 直連斷斷續續時會一直來回對時，以前每次都 reloadAllTimelines，
-        // 系統覺得刷太兇就開始忽略，小工具就停在某一句。換歌、手動調整（force）不受限。
-        if !force, track?.trackID == lastWidgetSignature?.trackID, let last = lastWidgetReloadAt {
-            let interval = energy.level == .normal ? Self.widgetMinInterval : 60
-            delay = max(delay, interval - Date().timeIntervalSince(last))
-        }
-        widgetTask?.cancel()
-        widgetTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
-            self.writeWidgetNow(force: force)
-        }
+    /// 小工具：存最新的時間表，需要時才請 iOS 刷新；順便更新這趟的統計。
+    /// 狀態一變就叫，之後每 5 秒的本機檢查也會叫（等 8 秒、等 iOS 的額度都靠它，不用另外設計時器）
+    private func syncWidget() {
+        guard isRunning else { return }
+        let np = makeNowPlaying()
+        widget.save(np)
+        widget.check(np, .init(changedAt: unsettledAt, pausedAt: pausedAt, preparingSince: aheadReady ? nil : trackChangedAt,
+                               foreground: inForeground, overheated: energy.level == .paused,
+                               audio: KeepAlive.shared.isRunning, tolerance: energy.level == .normal ? 1.5 : 2.5))
+        updateTrip()
     }
 
-    /// 上次真的送給小工具的內容摘要，用來判斷這次有沒有必要刷新
-    private struct WidgetSignature: Equatable {
-        var trackID: String?
-        var isPlaying: Bool
-        var lineCount: Int
-        var message: String
-    }
-    private var lastWidgetSignature: WidgetSignature?
-    private var lastWidgetTrackStart: Date?
-    private var lastWidgetReloadAt: Date?
-    private static let widgetMinInterval: TimeInterval = 10
-
-    private func writeWidgetNow(force: Bool) {
-        let duration = Double(track?.durationMs ?? 0) / 1000
-        let message: String
-        if track == nil {
-            message = "打開 Spotify 播放音樂"
-        } else if lines.isEmpty {
-            message = lyricsStatus.isEmpty ? (track?.title ?? "") : lyricsStatus
-        } else {
-            message = ""
-        }
-        let trackStart = anchorDate.addingTimeInterval(-anchorProgress)
-        let signature = WidgetSignature(trackID: track?.trackID, isPlaying: playing,
-                                        lineCount: lines.count, message: message)
-        // 每次刷新，系統都要把整首歌的每一句重新算圖一遍；手機燙的時候只有差很多才刷
-        let tolerance = energy.level == .normal ? 0.5 : 2
-        if !force, signature == lastWidgetSignature,
-           let last = lastWidgetTrackStart, abs(last.timeIntervalSince(trackStart)) < tolerance {
-            return // 內容沒有實質變化，不浪費刷新次數
-        }
-        lastWidgetSignature = signature
-        lastWidgetTrackStart = trackStart
-        lastWidgetReloadAt = Date()
-        widgetReloads += 1
-        energy.widgetReloads += 1
-        DiagLog.log("通知小工具刷新：\(track?.title ?? "沒有播放")（\(lines.count) 句，第 \(widgetReloads) 次）")
-
-        SharedStore.save(.init(
+    private func makeNowPlaying() -> NowPlaying {
+        let s = AppSettings.shared
+        return NowPlaying(
             title: track?.title ?? "",
             artist: track?.artist ?? "",
             isPlaying: playing,
             lines: lines.map { .init(time: $0.time, text: $0.text) },
-            trackStart: trackStart,
-            pausedPosition: position(),
-            duration: duration,
-            offset: AppSettings.shared.offsetMs / 1000,
-            carFontSize: AppSettings.shared.carFontSize,
-            carShowNext: AppSettings.shared.carShowNext,
-            message: message,
+            trackStart: anchorDate.addingTimeInterval(-anchorProgress),
+            pausedPosition: playing ? 0 : anchorProgress,
+            duration: Double(track?.durationMs ?? 0) / 1000,
+            offset: s.offsetMs / 1000,
+            carFontSize: s.carFontSize,
+            carShowNext: s.carShowNext,
+            // 還在找歌詞時只顯示歌名：iOS 剛好在這時重算的話，「載入中」會留在畫面上好幾分鐘
+            message: track == nil ? "打開 Spotify 播放音樂" : (lyricsLoading ? "" : lyricsStatus),
             lead: Self.carWidgetLead,
-            carPrevFontSize: AppSettings.shared.carPrevFontSize,
-            carNextFontSize: AppSettings.shared.carNextFontSize,
-            carShowPrev: AppSettings.shared.carShowPrev
-        ))
-        WidgetCenter.shared.reloadAllTimelines()
+            carPrevFontSize: s.carPrevFontSize,
+            carNextFontSize: s.carNextFontSize,
+            carShowPrev: s.carShowPrev,
+            trackID: track?.trackID,
+            // 手機燙時少排幾首：刷新一次要算圖的畫面比較少
+            upcoming: Array(upcoming.prefix(energy.level == .normal ? Self.prefetchCount : 1)),
+            activityLost: activityLost
+        )
     }
 
     func makeState() -> LyricsActivityAttributes.ContentState {

@@ -63,7 +63,7 @@ struct LyricsActivityView: View {
 
     var body: some View {
         // 診斷：記下 iOS 真的叫我們畫了哪一次更新（App 的診斷紀錄會比對）
-        let _ = SharedStore.recordDraw(seq: state.seq, carPlay: family == .small)
+        let _ = DrawProbe.record(seq: state.seq, at: family == .small ? .carPlay : .other)
         content
             // CarPlay 在換句動畫進行中可能把新舊兩句疊在一起畫（Apple 論壇 thread 804483），
             // 所以完全不要動畫，直接換字

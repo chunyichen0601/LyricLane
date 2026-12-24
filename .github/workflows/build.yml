@@ -26,10 +26,8 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Energy rules
-        run: |
-          swiftc -swift-version 5 App/EnergyPolicy.swift App/SilentAudio.swift Tests/Rules/main.swift -o rules
-          ./rules
+      - name: Rules (energy, widget schedule, refresh timing)
+        run: Tests/run-rules.sh
 
       - name: Sync engine simulation
         run: Tests/run-simulation.sh

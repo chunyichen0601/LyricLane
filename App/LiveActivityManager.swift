@@ -34,15 +34,24 @@ final class LiveActivityManager {
     private var sentTimes: [Int: Date] = [:]
     private var watchers: [Task<Void, Never>] = []
     private var watchedID: String?
+    /// 目前這個即時動態開始的時間、當時的序號（消失時寫進紀錄，用來找原因）
+    private var openedAt = Date()
+    private var openedSeq = 0
 
-    /// 即時動態被使用者滑掉、或到了 iOS 的時間上限（約 8 小時）而結束時通知
-    var onEnded: (() -> Void)?
+    /// 即時動態被使用者滑掉、被系統收掉、或到了 iOS 的時間上限（約 8 小時）時通知，附上它活了多久
+    var onEnded: ((String) -> Void)?
     /// 單次 update 超過這個時間還沒回來，就當作卡住，不再等它
     private static let sendTimeout: TimeInterval = 1.5
 
     var isActive: Bool {
         adoptExisting()
-        return activity?.activityState == .active
+        return Self.isShowing(activity)
+    }
+
+    /// 還在畫面上嗎。stale 也算：App 被暫停太久、過了 staleDate，iOS 會標成「過期」，但它還在、還能更新。
+    /// 當成消失的話，之後的歌詞都不會送，回到 App 還會多開一個
+    private static func isShowing(_ a: Activity<LyricsActivityAttributes>?) -> Bool {
+        a?.activityState == .active || a?.activityState == .stale
     }
 
     /// 只能在 App 位於前景時呼叫（iOS 限制）
@@ -77,7 +86,7 @@ final class LiveActivityManager {
     }
 
     func update(_ state: State, staleDate: Date? = nil) {
-        guard let activity, activity.activityState == .active else {
+        guard let activity, Self.isShowing(activity) else {
             if let activity, !loggedInactive {
                 loggedInactive = true
                 DiagLog.log("即時動態：已不在顯示（狀態 \(String(describing: activity.activityState))），之後的更新都送不出去")
@@ -108,6 +117,7 @@ final class LiveActivityManager {
         senderGeneration += 1
         let generation = senderGeneration
         sending = true
+        sendStartedAt = Date() // 不能等 Task 開始跑才記：這之間又來一個更新的話，會拿很久以前的時間誤判成「卡住」
         Task { [weak self] in
             while let me = self, me.senderGeneration == generation, var next = me.pending {
                 let stale = me.pendingStale
@@ -174,8 +184,8 @@ final class LiveActivityManager {
     }
 
     private func adoptExisting() {
-        if activity?.activityState != .active {
-            activity = Activity<LyricsActivityAttributes>.activities.first { $0.activityState == .active }
+        if !Self.isShowing(activity) {
+            activity = Activity<LyricsActivityAttributes>.activities.first { Self.isShowing($0) }
             if let activity { watch(activity) }
         }
     }
@@ -199,6 +209,8 @@ final class LiveActivityManager {
     private func watch(_ a: Activity<LyricsActivityAttributes>) {
         guard watchedID != a.id else { return }
         watchedID = a.id
+        openedAt = Date()
+        openedSeq = sentSeq
         watchers.forEach { $0.cancel() }
         watchers = [
             Task { [weak self] in
@@ -210,7 +222,9 @@ final class LiveActivityManager {
                             self.activity = nil
                             self.lastState = nil
                         }
-                        self.onEnded?()
+                        let now = Date()
+                        self.onEnded?("開了 \(Int(now.timeIntervalSince(self.openedAt))) 秒、更新 \(self.sentSeq - self.openedSeq) 次、"
+                                      + String(format: "最後一次更新在 %.1f 秒前", now.timeIntervalSince(self.lastSent)))
                     }
                 }
             },
@@ -219,18 +233,16 @@ final class LiveActivityManager {
 
     /// 給診斷紀錄的摘要：送出／iOS 套用／實際畫出（CarPlay 與其他）
     func diagSummary() -> String {
-        let p = SharedStore.loadDrawProbe()
-        func ago(_ d: Date?) -> String {
-            guard let d, d > .distantPast else { return "從未" }
-            return "\(Int(Date().timeIntervalSince(d))) 秒前"
-        }
-        // 送出到 CarPlay 真的畫出來花了多久（SyncEngine.activityLead 要大約等於這個值）
-        var drawLatency = ""
-        if let p, let sent = sentTimes[p.carPlaySeq] {
-            drawLatency = "，送出→畫出 \(Int(p.carPlayAt.timeIntervalSince(sent) * 1000)) ms"
-        }
         let applied = activity?.content.state.seq ?? 0
-        return "\(sentSeq - applied > 5 ? "⚠️ " : "")即時動態：送出 #\(sentSeq)、iOS 套用 #\(applied)、CarPlay 畫出 #\(p?.carPlaySeq ?? 0)（\(ago(p?.carPlayAt))\(drawLatency)）、"
-            + "鎖定畫面/動態島畫出 #\(p?.otherSeq ?? 0)（\(ago(p?.otherAt))）、狀態 \(activity.map { String(describing: $0.activityState) } ?? "沒有")"
+        let car = DrawProbe.read(.carPlay), other = DrawProbe.read(.other)
+        /// 送出到真的畫出來花了多久（SyncEngine.activityLead 要大約等於 CarPlay 的這個值）
+        func drawn(_ d: (seq: Int, at: Date)?) -> String {
+            guard let d else { return "沒畫過" }
+            let delay = sentTimes[d.seq].map { "，送出→畫出 \(Int(d.at.timeIntervalSince($0) * 1000)) ms" } ?? ""
+            return "畫出 #\(d.seq)（\(Int(Date().timeIntervalSince(d.at))) 秒前\(delay)）"
+        }
+        let screens = car == nil && other == nil ? "量不到有沒有畫出來" : "CarPlay \(drawn(car))、鎖定畫面/動態島 \(drawn(other))"
+        return "\(sentSeq - applied > 5 ? "⚠️ " : "")即時動態：送出 #\(sentSeq)、iOS 套用 #\(applied)、\(screens)、"
+            + "狀態 \(activity.map { String(describing: $0.activityState) } ?? "沒有")"
     }
 }

@@ -11,7 +11,7 @@ struct ResyncIntent: LiveActivityIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
-        AppModel.shared.engine.resync()
+        await AppModel.shared.engine.resyncFromWidget()
         #endif
         return .result()
     }

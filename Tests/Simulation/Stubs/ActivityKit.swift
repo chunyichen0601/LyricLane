@@ -44,7 +44,7 @@ public final class Activity<Attributes: ActivityAttributes>: @unchecked Sendable
     }
 
     public static var activities: [Activity<Attributes>] {
-        registry.compactMap { $0 as? Activity<Attributes> }.filter { $0.activityState == .active }
+        registry.compactMap { $0 as? Activity<Attributes> }.filter { $0.activityState == .active || $0.activityState == .stale }
     }
 
     public static func request(attributes: Attributes, content: ActivityContent<Attributes.ContentState>,
@@ -58,6 +58,21 @@ public final class Activity<Attributes: ActivityAttributes>: @unchecked Sendable
     public func update(_ content: ActivityContent<Attributes.ContentState>) async {
         self.content = content
         history.append((Date(), content.state))
+    }
+
+    /// 測試用：過了 staleDate，iOS 標成過期。文件沒說更新後會不會變回 active，這裡用最壞的情況：不會
+    @MainActor
+    public func becameStale() {
+        activityState = .stale
+        states.yield(.stale)
+    }
+
+    /// 測試用：使用者滑掉，或系統自己收掉
+    @MainActor
+    public func dismissedBySystem() {
+        activityState = .dismissed
+        states.yield(.dismissed)
+        states.finish()
     }
 
     @MainActor
