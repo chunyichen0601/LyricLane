@@ -80,7 +80,7 @@ struct SettingsView: View {
         } footer: {
             Text("""
             同時套用到 CarPlay 上的即時動態（狀態欄）和 CarPlay 小工具，調完馬上生效。\
-            字放不下時會自動縮小，不會被切掉；三行都放大的話本句會被擠小，建議上一句、下一句維持比本句小。\
+            字放不下時會自動縮小，空間先給本句；上一句、下一句太長才會用「…」省略。\
             預覽是近似大小，以實際車機為準。
             小工具有三種樣式：「歌詞」「歌詞＋歌曲」「歌詞＋快慢」，\
             到 iPhone 設定 › 一般 › CarPlay › 你的車 › 小工具 加入。
@@ -264,7 +264,7 @@ struct CarPlayAutomationGuide: View {
     }
 }
 
-/// 與 CarPlay 上相同的排版規則
+/// CarPlay 上看起來的樣子（同一份排版）
 struct CarPreview: View {
     @EnvironmentObject private var engine: SyncEngine
     @ObservedObject private var settings = AppSettings.shared
@@ -274,37 +274,15 @@ struct CarPreview: View {
         let prev = text(i - 1, "上一句歌詞")
         let line = text(i, "這是一句比較長的歌詞範例，看看會不會破圖")
         let next = text(i + 1, "下一句歌詞")
-        // 與 CarPlay 即時動態／小工具相同的排版：上一句小而淡、本句大字、下一句小字但清晰
-        VStack(alignment: .leading, spacing: 3) {
-            if settings.carShowPrev {
-                Text(prev)
-                    .font(.system(size: settings.carPrevFontSize, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-            Text(line)
-                .font(.system(size: settings.carFontSize, weight: .heavy, design: .rounded))
-                .lineLimit(3)
-                .minimumScaleFactor(0.4)
-                .allowsTightening(true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .layoutPriority(1)
-            if settings.carShowNext {
-                Text(next)
-                    .font(.system(size: settings.carNextFontSize, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(10)
-        .frame(width: 170, height: 170) // CarPlay 小工具是正方形
-        .background(Color.black, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.15)))
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        CarLyricsText(line: line, size: settings.carFontSize,
+                      previous: settings.carShowPrev ? prev : nil, prevSize: settings.carPrevFontSize,
+                      next: settings.carShowNext ? next : nil, nextSize: settings.carNextFontSize)
+            .padding(10)
+            .frame(width: 170, height: 170) // CarPlay 小工具是正方形
+            .background(Color.black, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.15)))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
     }
 
     private func text(_ k: Int, _ fallback: String) -> String {
@@ -347,7 +325,15 @@ struct AdvancedView: View {
             } header: {
                 Text("CarPlay 小工具")
             } footer: {
-                Text("如果「小工具上的歌」跟現在播的不一樣、而且「最後重算」停在很久以前，代表 iOS 暫時不讓小工具刷新（刷新次數被系統限制）。這時改用即時動態最穩定。")
+                Text("iOS 會限制小工具刷新的次數（大約 5 分鐘一次）。如果顯示的歌不對，在 CarPlay 上點一下歌詞會立刻更新。")
+            }
+
+            Section {
+                TimelineView(.periodic(from: .now, by: 5)) { _ in tripRows }
+            } header: {
+                Text("車上看不看得到對的歌詞")
+            } footer: {
+                Text("只算有歌在播的時間；小工具要歌和時間都對才算。改版前（1.0.28）大約是：小工具 43%、即時動態 19%、至少一個 52%。")
             }
 
             Section {
@@ -385,20 +371,36 @@ struct AdvancedView: View {
         .onAppear { DiagLog.flush() } // 匯出的是檔案，先把還在記憶體裡的寫進去
     }
 
-    /// 小工具自己記錄的「上次被系統叫起來重算」的時間與歌名
+    /// 小工具自己記錄的「上次被系統叫起來重算」的時間，以及它現在照時間表顯示哪首歌
     @ViewBuilder
     private var widgetStatusRows: some View {
-        if let s = SharedStore.loadWidgetStatus() {
+        if let s = SharedStore.loadWidgetStatuses().values.max(by: { $0.lastTimelineAt < $1.lastTimelineAt }) {
             let ago = Int(Date().timeIntervalSince(s.lastTimelineAt))
+            let song = s.segment(at: Date())
             LabeledContent("最後重算", value: ago < 60 ? "\(ago) 秒前" : "\(ago / 60) 分鐘前")
             LabeledContent("小工具上的歌") {
-                let matches = s.title == (engine.track?.title ?? "")
-                Text(s.title.isEmpty ? "—" : s.title)
-                    .foregroundStyle(matches ? Theme.accent : .orange)
+                Text(song.map { $0.title.isEmpty ? "—" : $0.title } ?? "等待下一首")
+                    .foregroundStyle(song != nil && song?.trackID == engine.track?.trackID ? Theme.accent : .orange)
                     .lineLimit(1)
             }
+            LabeledContent("後面已經排好", value: "\(s.segments.filter { $0.from > Date() }.count) 首")
         } else {
             LabeledContent("最後重算", value: "還沒有紀錄（小工具尚未加入或尚未顯示過）")
+        }
+    }
+
+    /// 這一趟（剛開始就先顯示上一趟）的統計
+    @ViewBuilder
+    private var tripRows: some View {
+        let current = engine.trip.flatMap { $0.isWorthKeeping ? $0 : nil }
+        if let t = current ?? engine.lastTrip {
+            LabeledContent(current == nil ? "上一趟" : "這一趟",
+                           value: "\(t.startedAt.formatted(date: .numeric, time: .shortened)) 起，播放 \(Int(t.playing / 60)) 分鐘")
+            LabeledContent("小工具歌詞正確", value: "\(t.percent(t.widget))%")
+            LabeledContent("即時動態還在", value: "\(t.percent(t.activity))%")
+            LabeledContent("至少一個對", value: "\(t.percent(t.either))%")
+        } else {
+            LabeledContent("這一趟", value: "還沒有資料")
         }
     }
 

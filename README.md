@@ -54,7 +54,7 @@
 
 - iOS 規定即時動態只能在 App 開著的時候啟動，而且一次最長約 8 小時 → **上車前打開 App 一次**就好
 - App 會用低精度定位（或無聲音訊，不會打斷 Spotify）在背景保持執行，這是歌詞能準時換行的關鍵
-- 停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠，不會一直耗電；打開 App、再連一次 CarPlay，或按小工具的 ↻ 就會恢復
+- 停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠，不會一直耗電；打開 App、再連一次 CarPlay，或在 CarPlay 上點一下小工具就會恢復
 - 找不到歌詞代表 LRCLIB 沒收錄這首歌；歌詞會快取在手機上，第二次播放不需要網路
 
 ---
@@ -68,6 +68,7 @@
 | 換歌 | 在歌曲剩餘時間到的瞬間再問一次 Spotify，換歌幾乎同步 |
 | 換句時機 | 用精準計時器在**下一句的時間點**觸發，誤差約 5 ms |
 | 即時動態更新 | 在本機直接 `activity.update()`，不走推播，沒有推播次數限制或網路延遲 |
+| 小工具刷新次數 | iOS 大約 5 分鐘才准刷新一次，所以一次排好這首＋後面 2～3 首的時間表，小工具自己換句、換歌；點一下歌詞會立刻更新，不受限制 |
 | 渲染與音訊延遲 | 即時動態提早 0.2 秒、CarPlay 小工具提早 0.5 秒送出；另有可調整的「歌詞時間」（預設 0） |
 
 ## 檔案
@@ -81,9 +82,17 @@ App/LyricsProvider.swift        LRCLIB 歌詞＋LRC 解析＋快取
 App/EnergyPolicy.swift          省電規則（多久問一次、何時休眠）
 App/EnergyMonitor.swift         手機溫度監看＋耗電統計
 App/LiveActivityManager.swift   即時動態
+App/WidgetSync.swift            小工具存檔與刷新
+App/WidgetPolicy.swift          什麼時候值得請 iOS 刷新小工具
+App/TripStats.swift             每趟統計：車上看不看得到對的歌詞
 App/KeepAlive.swift             背景執行
 App/ContentView.swift           主畫面（含 CarPlay 字級預覽）
 App/LyricsIntents.swift         Siri／捷徑／CarPlay 自動化
+Shared/WidgetSchedule.swift     把這首＋後面幾首排成小工具的時間表
+Shared/CarLyricsText.swift      車上看的歌詞排版（即時動態、小工具、設定頁預覽共用）
+Shared/LyricsWrap.swift         歌詞在哪裡換行
+Widget/CarLyricsWidget.swift    CarPlay 小工具
 Widget/LyricsLiveActivity.swift 即時動態畫面（CarPlay／動態島／鎖定畫面）
+Tests/                          規則測試、同步引擎模擬、版面預覽圖
 .github/workflows/build.yml     雲端編譯
 ```

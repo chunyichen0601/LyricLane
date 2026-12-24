@@ -1,5 +1,5 @@
-// 省電規則的測試。不需要 Xcode 或手機：
-//   swiftc App/EnergyPolicy.swift App/SilentAudio.swift Tests/Rules/main.swift -o /tmp/energy-tests && /tmp/energy-tests
+// 純計算規則的測試：省電、小工具時間表、刷新時機、每趟統計、歌詞斷行。不需要 Xcode 或手機（Linux 也能跑）：
+//   Tests/run-rules.sh
 import Foundation
 
 var failures = 0
@@ -64,6 +64,147 @@ check(wav.count == 44 + 160_000 && u32(4) == wav.count - 8 && u32(40) == 160_000
 check(String(decoding: wav[0..<4], as: UTF8.self) == "RIFF" && String(decoding: wav[8..<16], as: UTF8.self) == "WAVEfmt "
       && String(decoding: wav[36..<40], as: UTF8.self) == "data" && u32(24) == 8_000, "WAV 標頭內容正確")
 check(wav[44...].allSatisfy { $0 == 0 }, "內容全是靜音")
+
+// MARK: 小工具時間表
+let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
+func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+/// 每 10 秒一句：A0、A1、A2…（第一句在第 10 秒）
+func song(_ id: String, _ duration: Double = 200, lines: Int = 19) -> NowPlaying.Song {
+    .init(id: id, title: "歌\(id)", artist: "歌手", duration: duration,
+          lines: (0..<lines).map { .init(time: Double($0 + 1) * 10, text: "\(id)\($0)") })
+}
+func playing(_ s: NowPlaying.Song, start: Double = 0, next: [NowPlaying.Song] = [], isPlaying: Bool = true,
+             paused: Double = 0, offset: Double = 0, lost: Bool? = nil) -> NowPlaying {
+    NowPlaying(title: s.title, artist: s.artist, isPlaying: isPlaying, lines: s.lines, trackStart: at(start),
+               pausedPosition: paused, duration: s.duration, offset: offset, carFontSize: 26, carShowNext: true,
+               message: "", lead: 0.5, trackID: s.id, upcoming: next, activityLost: lost)
+}
+/// 小工具在某個時間畫面上是哪一句
+func line(_ s: WidgetSchedule, _ t: Double) -> String { s.slots.last { $0.date <= at(t) }?.line ?? "（沒有）" }
+
+let abc = playing(song("A"), next: [song("B"), song("C", lines: 0), song("D")])
+let plan = WidgetSchedule(abc, now: at(25))
+check(line(plan, 25) == "A1" && plan.slots[0].previous == "A0" && plan.slots[0].next == "A2", "從現在這句開始，前後句正確")
+check(line(plan, 29.4) == "A1" && line(plan, 29.6) == "A2", "提早 0.5 秒換句")
+check(line(plan, 199) == "A18" && line(plan, 201) == "♪ 歌B" && line(plan, 210) == "B0", "這首唱完自動接下一首：先顯示歌名，再逐句")
+check(line(plan, 401) == "歌C" && line(plan, 601) == "♪ 歌D" && line(plan, 790) == "D18", "沒有歌詞的歌顯示歌名，後面照樣接下去")
+check(line(plan, 802) == "♪ 等待下一首" && plan.slots.last?.isNote == true, "全部唱完：等待下一首")
+check(plan.segments.map(\.trackID) == ["A", "B", "C", "D"] && plan.segments[1].from == at(200) && plan.segments[1].to == at(400), "記下每首歌的顯示時間")
+check(zip(plan.slots, plan.slots.dropFirst()).allSatisfy { $0.date < $1.date }, "時間點由早到晚、沒有重複")
+check(line(WidgetSchedule(abc, now: at(430)), 430) == "歌C", "App 存檔後過很久才重算：直接從該在的那首開始")
+let over = WidgetSchedule(abc, now: at(900))
+check(over.slots.count == 1 && over.slots[0].line == "♪ 等待下一首" && over.slots[0].date == at(900) && over.segments.isEmpty, "全部過期：只剩等待下一首，不會有過去的時間")
+
+// 每 10 秒一句，比上限多 19 句：從頭排排不完，唱掉 30 句之後就排得下，還能接下一首
+let most = WidgetSchedule.limit
+let long = playing(song("L", Double(most + 20) * 10, lines: most + 19), next: [song("B")])
+let cut = WidgetSchedule(long, now: at(0))
+check(cut.slots.count == most + 1 && line(cut, Double(most + 10) * 10) == "♪ 歌L" && cut.segments.count == 1, "太長：排滿就停，最後顯示歌名而不是卡在一句")
+let exact = WidgetSchedule(playing(song("E", 200, lines: 19), next: [song("B")]), now: at(0), limit: 20)
+check(exact.slots.count == 21 && line(exact, 250) == "♪ 歌B", "剛好排滿：下一首至少換成歌名")
+let paused = WidgetSchedule(playing(song("A"), isPlaying: false, paused: 35), now: at(500))
+check(paused.slots.count == 1 && paused.slots[0].line == "A2" && paused.segments[0].to == nil, "暫停：停在那一句")
+check(line(WidgetSchedule(playing(song("A", 0)), now: at(0)), 5_000) == "A18", "不知道歌多長：停在最後一句，不接下一首")
+var closed = playing(song("A", lines: 0), isPlaying: false); closed.message = "LyricLane 已關閉"
+check(WidgetSchedule(closed, now: at(0)).slots.map(\.line) == ["LyricLane 已關閉"], "關閉：顯示說明")
+
+// 舊版存的檔案沒有新欄位，也要讀得到
+var old = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(abc)) as! [String: Any]
+for key in ["trackID", "upcoming", "activityLost"] { old[key] = nil }
+check((try? JSONDecoder().decode(NowPlaying.self, from: JSONSerialization.data(withJSONObject: old)))?.lines.count == 19, "讀得到舊版存的資料")
+check(abc.isSame(as: { var x = abc; x.trackStart = at(0.1); return x }()) && !abc.isSame(as: { var x = abc; x.trackStart = at(0.4); return x }())
+      && !abc.isSame(as: { var x = abc; x.upcoming = []; return x }()), "對時只差一點點：不用重寫檔案")
+
+// MARK: 要不要請 iOS 刷新
+func status(_ np: NowPlaying, at t: Double) -> WidgetStatus { .init(np, WidgetSchedule(np, now: at(t)), at: at(t)) }
+func reason(_ shown: WidgetStatus?, _ np: NowPlaying, _ t: Double) -> WidgetPolicy.Reason? {
+    WidgetPolicy.reason(shown: shown, wanted: np, now: at(t), tolerance: 1.5)
+}
+let shown = status(abc, at: 10)
+check(reason(nil, abc, 10) == .never, "小工具還沒有畫面 → 要")
+check(reason(shown, abc, 100) == nil, "一樣 → 不用")
+let onB = playing(song("B"), start: 200.8, next: [song("C", lines: 0), song("D")])
+check(reason(shown, onB, 230) == nil, "自然換到排好的下一首（差 0.8 秒）→ 不用")
+check(reason(shown, playing(song("B"), start: 100, next: [song("C", lines: 0)]), 110) == .song, "提早跳到下一首 → 要")
+check(reason(shown, playing(song("X"), start: 200, next: []), 210) == .song, "播了沒排到的歌 → 要")
+check(reason(shown, playing(song("A"), start: 3, next: [song("B")]), 100) == .position, "同一首但差 3 秒（暫停過或拖了進度）→ 要")
+check(reason(shown, playing(song("A"), isPlaying: false, paused: 50), 60) == .playback, "暫停了，小工具還在跑歌詞 → 要")
+check(reason(shown, playing(song("D"), isPlaying: false, paused: 200), 900) == nil, "暫停，小工具也播完了 → 不用")
+let shownPaused = status(playing(song("A"), isPlaying: false, paused: 50), at: 60)
+check(reason(shownPaused, playing(song("A"), start: 10), 70) == .playback, "恢復播放 → 要")
+check(reason(shownPaused, playing(song("B"), isPlaying: false, paused: 3), 70) == nil, "都沒在播，只是換了一首 → 不用，等開始播再說")
+check(reason(shown, playing(song("C"), start: 400), 410) == .lyrics, "排的時候沒有歌詞，現在有了 → 要")
+check(reason(shown, playing(song("A"), next: [song("B")], offset: 0.1), 100) == .settings, "改了快慢 → 要")
+check(reason(shown, playing(song("A"), next: [song("B")], lost: true), 100) == .activity, "即時動態不見了 → 要")
+check(reason(shown, playing(song("A"), next: [song("X")]), 100) == .next, "使用者改了播放佇列 → 要")
+check(reason(shown, playing(song("D"), start: 600, next: [song("E")]), 610) == .extend, "唱到排好的最後一首，又有新的 → 要")
+check(reason(shown, playing(song("D"), start: 600), 610) == nil, "最後一首但不知道後面是什麼 → 不用")
+check(reason(status(long, at: 0), long, 100) == nil && reason(status(long, at: 0), long, 300) == .extend
+      && reason(status(long, at: 300), long, 310) == nil, "歌太長：後面排不下時不要求，排得下了才要求一次")
+var none = playing(song("A")); none.trackID = nil; none.isPlaying = false
+check(reason(shown, none, 50) == .playback && reason(status(closed, at: 0), none, 50) == nil && reason(nil, none, 50) == nil,
+      "沒有歌：小工具還在跑歌詞才需要改")
+
+func settled(_ t: Double, changed: Double = 0, paused: Double? = nil, preparing: Double? = nil) -> Bool {
+    WidgetPolicy.isSettled(now: at(t), changedAt: at(changed), pausedAt: paused.map(at), preparingSince: preparing.map(at))
+}
+check(!settled(7.9) && settled(8), "剛換歌先等 8 秒")
+check(!settled(8, preparing: 0) && settled(12, preparing: 0), "歌詞和接下來的歌還沒準備好：最多等 12 秒")
+check(!settled(21, preparing: 20) && settled(21), "換歌 20 秒後才發現：等歌詞準備好就刷，不用再等 8 秒")
+check(!settled(105, paused: 100) && settled(108, paused: 100, preparing: 107), "暫停 8 秒以上才算數（紀錄裡 42 次暫停有 38 次在 8 秒內恢復）")
+func queued(_ requested: Double?, _ recomputed: Double?, _ t: Double, fg: Bool = false) -> Bool {
+    WidgetPolicy.isQueued(requestedAt: requested.map(at), recomputedAt: recomputed.map(at), now: at(t), foreground: fg)
+}
+check(!queued(nil, nil, 0) && queued(10, 5, 100) && !queued(10, 12, 100), "要求過、還沒重算 → 在排隊")
+check(!queued(10, 5, 371) && !queued(10, nil, 21, fg: true), "太久沒動靜（前景 10 秒、背景 6 分鐘）→ 再要求一次")
+
+// MARK: 每趟統計
+var trip = TripStats(at: at(0))
+trip.change(to: .init(playing: true, widget: false, activity: true), at: at(10)) // 0～10：還沒有歌
+trip.change(to: .init(playing: true, widget: true, activity: true), at: at(20))
+trip.change(to: .init(playing: true, widget: true, activity: false), at: at(40))
+trip.change(to: .init(playing: true, widget: false, activity: false), at: at(50))
+trip.change(to: .init(playing: false), at: at(60))
+trip.change(to: .init(playing: true, widget: true), at: at(100)) // 暫停的 40 秒不算
+trip.change(to: .init(), at: at(400))                           // 隔 300 秒：App 被暫停過，不算
+check(trip.playing == 50 && trip.percent(trip.widget) == 60 && trip.percent(trip.activity) == 60 && trip.percent(trip.either) == 80,
+      "小工具 60%、即時動態 60%、至少一個 80%")
+trip.change(to: .init(playing: true), at: at(390))
+check(trip.playing == 50, "時間往回（新歌的起點比上次檢查早）不會重複計算")
+print(trip.summary)
+
+// MARK: 歌詞斷行
+var known: [String] = [] // 不用系統的斷詞，macOS 和 Linux 的結果才會一樣
+func wrap(_ line: String, _ size: Double = 26) -> LyricsWrap {
+    LyricsWrap(line, size: size) { text in known.flatMap { text.ranges(of: $0) } }
+}
+/// 切成系統不會從中間換行的一塊一塊
+func pieces(_ line: String, _ size: Double = 26) -> [String] {
+    var out: [String] = [], joined = false
+    for c in wrap(line, size).text {
+        if c == "\u{2060}" { joined = true; continue }
+        if joined || (c.isASCII && c != " " && out.last?.last?.isASCII == true && out.last?.last != " ") { out[out.count - 1].append(c) } else { out.append(String(c)) }
+        joined = false
+    }
+    return out.filter { $0 != " " }
+}
+let six = "我們慢慢回家", eleven = "車燈照亮了我們回家的路", two = "車燈照亮前方 我們慢慢走"
+let longest = "這是一句故意寫得很長很長的歌詞，用來看看放不下的時候會不會破圖或是被切掉"
+
+check(wrap(six).lines == 1 && wrap(eleven).lines == 2, "六個字、十一個字：縮一點就少一行，不會剩一個字")
+check(wrap(six, 40).lines == 2 && pieces(six, 40) == ["我們慢", "慢回家"], "字級很大時分兩行：三個字、三個字")
+check(wrap(two).lines == 2 && pieces(two) == ["車燈照亮前方", "我們慢慢走"], "有空格的短句：一段一行")
+check(wrap("慢慢走　慢慢走　慢慢走").lines == 3 && !wrap("慢慢走　慢慢走").text.contains("　"), "全形空格也一樣")
+check(wrap(two).size < 26 && wrap(two).size > 20, "一整段放不進一行時，字先縮小")
+check(pieces(eleven).first == "車燈照" && pieces(eleven).last == "家的路", "長句的頭三個字、尾三個字不拆開")
+check(wrap(longest).lines == 4 && wrap("這條路再長也會到家 收音機還在輕輕地唱").lines == 3, "特別長的才用到四行")
+check(wrap("Unforgettable", 40).size < 27 && wrap("Unforgettable").size > 25, "英文單字太長：字先縮小，不會從中間斷開")
+check(wrap("The road is long").text == "The road is long" && wrap("The road is long").size == 26, "一般英文不受影響")
+check([six, eleven, two, longest, "嘿", "♪ 回家的路", "我愛你 baby", "사랑해 너를"].allSatisfy { wrap($0).text.replacingOccurrences(of: "\u{2060}", with: "") == $0 }, "只加記號，不改歌詞內容")
+check(wrap("").lines == 1 && wrap("").text.isEmpty && LyricsWrap.glue("").isEmpty, "空白歌詞不會出錯")
+known = ["車燈", "照亮", "我們", "回家", "昨天", "晚上", "下", "很大", "雨"]
+check(pieces(eleven) == ["車燈照亮了", "我們", "回家的路"], "照詞換行，「的、了」跟著前一個字")
+check(pieces("昨天晚上下了一場很大的雨") == ["昨天晚上", "下了", "一", "場", "很大的雨"], "詞不會從中間拆開，單獨一個字的詞不影響")
 
 print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
 exit(failures == 0 ? 0 : 1)

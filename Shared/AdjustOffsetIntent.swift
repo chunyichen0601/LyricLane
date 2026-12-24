@@ -22,7 +22,12 @@ struct AdjustOffsetIntent: LiveActivityIntent {
         #if !WIDGET_EXTENSION
         let s = AppSettings.shared
         s.offsetMs = min(1500, max(-1500, s.offsetMs + Double(delta)))
-        AppModel.shared.engine.settingsChanged()
+        let engine = AppModel.shared.engine
+        if engine.isRunning {
+            engine.settingsChanged()
+        } else {
+            await engine.refreshFromWidget() // App 被系統結束過、剛被這個按鈕叫起來：順便恢復同步
+        }
         #endif
         return .result()
     }

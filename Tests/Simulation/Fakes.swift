@@ -9,6 +9,11 @@ final class FakeSpotify {
     var isPlaying = false
     var requests = 0
     var online = true
+    /// 播放佇列：唱完自動播下一首
+    var queue: [String] = []
+    var duration = 600.0
+    /// 目前這首真正開始的時間（播放中）
+    var startedAt: Date { anchorDate.addingTimeInterval(-anchorPosition) }
     private var anchorDate = Date()
     private var anchorPosition = 0.0
 
@@ -20,6 +25,19 @@ final class FakeSpotify {
         anchorPosition = at
         anchorDate = Date()
         isPlaying = true
+    }
+
+    /// 跳到佇列的下一首
+    func skip() { play(queue.removeFirst(), from: 0) }
+
+    /// 唱完了就自動接下一首
+    func advance() {
+        while isPlaying, position >= duration, !queue.isEmpty {
+            let next = startedAt.addingTimeInterval(duration)
+            trackID = queue.removeFirst()
+            anchorPosition = 0
+            anchorDate = next
+        }
     }
 
     func pause() {
@@ -47,12 +65,22 @@ final class SpotifyClient {
         s.requests += 1
         try await Task.sleep(nanoseconds: 30_000_000)
         guard s.online else { throw URLError(.notConnectedToInternet) }
-        return PlaybackSnapshot(trackID: s.trackID, title: s.trackID, artist: "歌手", primaryArtist: "歌手", album: "",
-                                durationMs: 600_000, progressMs: Int(s.position * 1000), isPlaying: s.isPlaying,
-                                sampledAt: Date())
+        s.advance()
+        return snapshot(s.trackID, at: s.position, playing: s.isPlaying)
     }
 
-    func queue(limit: Int) async throws -> [PlaybackSnapshot] { [] }
+    func queue(limit: Int) async throws -> [PlaybackSnapshot] {
+        let s = FakeSpotify.shared
+        guard s.online else { throw URLError(.notConnectedToInternet) }
+        s.advance()
+        return s.queue.prefix(limit).map { snapshot($0, at: 0, playing: false) }
+    }
+
+    private func snapshot(_ id: String, at position: Double, playing: Bool) -> PlaybackSnapshot {
+        PlaybackSnapshot(trackID: id, title: String(id.split(separator: ":").last ?? ""), artist: "歌手", primaryArtist: "歌手", album: "",
+                         durationMs: Int(FakeSpotify.shared.duration * 1000), progressMs: Int(position * 1000),
+                         isPlaying: playing, sampledAt: Date())
+    }
 }
 
 @MainActor

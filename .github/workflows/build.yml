@@ -15,9 +15,10 @@ permissions:
   contents: write
 
 jobs:
-  # 同步引擎與省電規則的測試（不用手機、不用車）
+  # 同步引擎與省電規則的測試（不用手機、不用車）。
+  # 用 macOS 26：畫版面圖的 SwiftUI 跟 iOS 26 同一代，看到的才會跟車上一樣
   test:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -26,13 +27,30 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Energy rules
-        run: |
-          swiftc -swift-version 5 App/EnergyPolicy.swift App/SilentAudio.swift Tests/Rules/main.swift -o rules
-          ./rules
+      - name: Rules (energy, widget schedule, refresh timing)
+        run: Tests/run-rules.sh
 
       - name: Sync engine simulation
         run: Tests/run-simulation.sh
+
+      # 沒有 Mac：改版面時從 Artifacts 下載這張圖來看。
+      # 雲端開發環境連不到 Artifacts，所以紀錄裡也放一份（base64 的 JPEG）
+      - name: Render CarPlay layout
+        run: |
+          status=0
+          Tests/render-layout.sh layout.png || status=$?
+          sips -s format jpeg -s formatOptions 75 layout.png --out layout.jpg > /dev/null
+          echo "::group::layout.jpg"
+          base64 -b 1000 -i layout.jpg
+          echo "::endgroup::"
+          exit $status # 沒有置中就算失敗，但圖還是要看得到
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: layout
+          path: layout.png
+          retention-days: 14
 
   build:
     runs-on: macos-15
