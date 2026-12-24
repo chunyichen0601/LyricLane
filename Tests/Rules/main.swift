@@ -95,9 +95,11 @@ check(line(WidgetSchedule(abc, now: at(430)), 430) == "歌C", "App 存檔後過�
 let over = WidgetSchedule(abc, now: at(900))
 check(over.slots.count == 1 && over.slots[0].line == "♪ 等待下一首" && over.slots[0].date == at(900) && over.segments.isEmpty, "全部過期：只剩等待下一首，不會有過去的時間")
 
-let long = playing(song("L", 2_000, lines: 199), next: [song("B")])
+// 每 10 秒一句，比上限多 19 句：從頭排排不完，唱掉 30 句之後就排得下，還能接下一首
+let most = WidgetSchedule.limit
+let long = playing(song("L", Double(most + 20) * 10, lines: most + 19), next: [song("B")])
 let cut = WidgetSchedule(long, now: at(0))
-check(cut.slots.count == WidgetSchedule.limit + 1 && line(cut, 1_900) == "♪ 歌L" && cut.segments.count == 1, "太長：排滿就停，最後顯示歌名而不是卡在一句")
+check(cut.slots.count == most + 1 && line(cut, Double(most + 10) * 10) == "♪ 歌L" && cut.segments.count == 1, "太長：排滿就停，最後顯示歌名而不是卡在一句")
 let exact = WidgetSchedule(playing(song("E", 200, lines: 19), next: [song("B")]), now: at(0), limit: 20)
 check(exact.slots.count == 21 && line(exact, 250) == "♪ 歌B", "剛好排滿：下一首至少換成歌名")
 let paused = WidgetSchedule(playing(song("A"), isPlaying: false, paused: 35), now: at(500))
@@ -137,8 +139,8 @@ check(reason(shown, playing(song("A"), next: [song("B")], lost: true), 100) == .
 check(reason(shown, playing(song("A"), next: [song("X")]), 100) == .next, "使用者改了播放佇列 → 要")
 check(reason(shown, playing(song("D"), start: 600, next: [song("E")]), 610) == .extend, "唱到排好的最後一首，又有新的 → 要")
 check(reason(shown, playing(song("D"), start: 600), 610) == nil, "最後一首但不知道後面是什麼 → 不用")
-check(reason(status(long, at: 0), long, 100) == nil && reason(status(long, at: 0), long, 500) == .extend
-      && reason(status(long, at: 500), long, 510) == nil, "歌太長：後面排不下時不要求，排得下了才要求一次")
+check(reason(status(long, at: 0), long, 100) == nil && reason(status(long, at: 0), long, 300) == .extend
+      && reason(status(long, at: 300), long, 310) == nil, "歌太長：後面排不下時不要求，排得下了才要求一次")
 var none = playing(song("A")); none.trackID = nil; none.isPlaying = false
 check(reason(shown, none, 50) == .playback && reason(status(closed, at: 0), none, 50) == nil && reason(nil, none, 50) == nil,
       "沒有歌：小工具還在跑歌詞才需要改")

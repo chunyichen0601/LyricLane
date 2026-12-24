@@ -17,7 +17,7 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
                      reschedule()：DispatchSource 計時器在下一句觸發
                        ├─ App 畫面（currentIndex）
                        ├─ 即時動態（activityIndex，提早 activityLead 秒）
-                       └─ CarPlay 小工具（這首＋接下來 3 首的時間表；見 carplay-dev 鐵則 10）
+                       └─ CarPlay 小工具（這首＋接下來最多 3 首的時間表；見 carplay-dev 鐵則 10）
 ```
 
 ## 播放位置：規則

@@ -418,7 +418,9 @@ final class SyncEngine: ObservableObject {
     /// 比 ↻ 輕：不丟掉歌詞快取，沒訊號時歌詞還在
     func refreshFromWidget() async {
         guard auth.isLoggedIn else { return }
-        DiagLog.log("在小工具上點了歌詞：立刻更新\(activityLost ? "、重開即時動態" : "")（\(deviceState)）")
+        // 我們以為是對的、使用者卻去點：可能是 iOS 沒收下那份時間表（見 WidgetSchedule.limit）
+        DiagLog.log("在小工具上點了歌詞：立刻更新\(activityLost ? "、重開即時動態" : "")。"
+                    + "照時間表，小工具\(widgetIsRight ? "應該是對的" : "顯示的不對")（\(deviceState)）")
         widget.hold()
         idleSince = nil
         let before = pollsDone
@@ -622,11 +624,12 @@ final class SyncEngine: ObservableObject {
 
     /// 從 date 開始是現在這個狀態（之前的時間照上次記的狀態算）
     private func updateTrip(at date: Date = Date()) {
-        guard trip != nil else { return }
-        let startedAt = anchorDate.addingTimeInterval(-anchorProgress)
-        trip?.change(to: .init(playing: playing && track != nil,
-                               widget: widget.isRight(trackID: track?.trackID, startedAt: startedAt),
-                               activity: activityRunning), at: date)
+        trip?.change(to: .init(playing: playing && track != nil, widget: widgetIsRight, activity: activityRunning), at: date)
+    }
+
+    /// 小工具照它自己的時間表，現在顯示的對不對
+    private var widgetIsRight: Bool {
+        widget.isRight(trackID: track?.trackID, startedAt: anchorDate.addingTimeInterval(-anchorProgress))
     }
 
     private func logTrip(_ title: String) {

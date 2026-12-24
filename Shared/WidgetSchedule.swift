@@ -121,9 +121,12 @@ struct WidgetSchedule: Equatable {
     private(set) var slots: [Slot] = []
     private(set) var segments: [WidgetStatus.Segment] = []
 
-    /// 最多排幾個時間點：每一個 iOS 都要先算好圖，太多會拖慢（也會熱）。先給現在這首，剩下的給後面的歌。
-    /// Apple 沒有寫上限；開發者論壇有人回報約 200 個沒問題、超過 400 個小工具就不更新了（thread 650939）
-    static let limit = 180
+    /// 最多排幾個時間點，先給現在這首，剩下的給後面的歌。
+    /// 每一個 iOS 都要先算好圖存起來，整份超過 10 MiB 就全部拒收：小工具變成空白，App 這邊完全不會知道。
+    /// Apple 沒寫，是別人在模擬器量到的（github.com/samdu/topo/pull/1018、github.com/grigorhello/traintimes/pull/227：
+    /// 中型小工具 304 個共 12.3 MB，一個約 40 KB；手機上可能更大）。我們的字少很多，130 個應該還有一半以上的空間。
+    /// 用真實的聽歌順序重播，130 個跟 180 個的效果一樣（82～84%），100 個就掉到 76%
+    static let limit = 130
 
     init(_ np: NowPlaying, now: Date, limit: Int = Self.limit) {
         // 歌詞提早量 + CarPlay 額外提早
