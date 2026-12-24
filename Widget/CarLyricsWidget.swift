@@ -135,7 +135,7 @@ struct CarLyricsView: View {
     let style: CarLyricsStyle
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(spacing: 3) {
             // CarPlay 上點歌詞 = 立刻更新（沒有按鈕的話，點了也不會有反應：LyricLane 沒有 CarPlay 畫面可以開）。
             // 手機主畫面維持「點一下打開 App」，除非即時動態不見了
             if entry.asksToReopen || !onHomeScreen {
@@ -155,54 +155,16 @@ struct CarLyricsView: View {
             }
         }
         .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// 字級與顯示與否都跟即時動態共用 App ⚙️ 的「CarPlay 歌詞」設定
     private var lyrics: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if entry.asksToReopen {
-                // 佔用上一句的位置，本句不會變小
-                Label("點一下重開即時動態", systemImage: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color(red: 0.12, green: 0.84, blue: 0.38))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            } else if entry.showPrev {
-                // 上一句：小、淡（已經唱過，只是給個上下文）
-                side(entry.previous, size: entry.prevSize, opacity: 0.45)
-            }
-
-            // 本句：清晰、最大；放不下就自動縮小，不截斷
-            Text(entry.line)
-                .font(.system(size: entry.fontSize, weight: .heavy, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(3)
-                .minimumScaleFactor(0.4)
-                .allowsTightening(true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .layoutPriority(1)
-                .invalidatableContent() // 按了按鈕、還沒更新完之前會變淡，知道有按到
-
-            // 下一句：比本句小，但清晰好讀（開車時可以先瞄到要唱什麼）
-            if entry.showNext {
-                side(entry.next, size: entry.nextSize, opacity: 0.75)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-
-    // 不用 .blur：小工具的每個時間點都要預先算圖，模糊濾鏡很吃資源，
-    // CarPlay 上容易讓系統來不及換句；改用透明度區分層次。
-    @ViewBuilder
-    private func side(_ text: String, size: Double, opacity: Double) -> some View {
-        // 沒有上一句／下一句時也保留位置，本句才不會上下跳動
-        Text(text.isEmpty ? " " : text)
-            .font(.system(size: size, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(opacity))
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        CarLyricsText(line: entry.line, size: entry.fontSize,
+                      previous: entry.showPrev ? entry.previous : nil, prevSize: entry.prevSize,
+                      next: entry.showNext ? entry.next : nil, nextSize: entry.nextSize,
+                      notice: entry.asksToReopen ? "點一下重開即時動態" : nil)
+            .invalidatableContent() // 按了按鈕、還沒更新完之前會變淡，知道有按到
     }
 
     private var infoBar: some View {
@@ -210,12 +172,20 @@ struct CarLyricsView: View {
             Image(systemName: "music.note")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(Color(red: 0.12, green: 0.84, blue: 0.38))
-            Text(entry.artist.isEmpty ? entry.title : "\(entry.title) · \(entry.artist)")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.65))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // 歌名、歌手各一行：高度跟右邊的按鈕一樣，不佔歌詞的空間
+            VStack(alignment: .leading, spacing: 0) {
+                Text(entry.title)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85))
+                if !entry.artist.isEmpty {
+                    Text(entry.artist)
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             // ↻ 重新同步（交給主 App 執行）
             Button(intent: ResyncIntent()) {
                 Image(systemName: "arrow.clockwise")

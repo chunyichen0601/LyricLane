@@ -264,7 +264,7 @@ struct CarPlayAutomationGuide: View {
     }
 }
 
-/// 與 CarPlay 上相同的排版規則
+/// CarPlay 上看起來的樣子（同一份排版）
 struct CarPreview: View {
     @EnvironmentObject private var engine: SyncEngine
     @ObservedObject private var settings = AppSettings.shared
@@ -274,37 +274,15 @@ struct CarPreview: View {
         let prev = text(i - 1, "上一句歌詞")
         let line = text(i, "這是一句比較長的歌詞範例，看看會不會破圖")
         let next = text(i + 1, "下一句歌詞")
-        // 與 CarPlay 即時動態／小工具相同的排版：上一句小而淡、本句大字、下一句小字但清晰
-        VStack(alignment: .leading, spacing: 3) {
-            if settings.carShowPrev {
-                Text(prev)
-                    .font(.system(size: settings.carPrevFontSize, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-            Text(line)
-                .font(.system(size: settings.carFontSize, weight: .heavy, design: .rounded))
-                .lineLimit(3)
-                .minimumScaleFactor(0.4)
-                .allowsTightening(true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .layoutPriority(1)
-            if settings.carShowNext {
-                Text(next)
-                    .font(.system(size: settings.carNextFontSize, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(10)
-        .frame(width: 170, height: 170) // CarPlay 小工具是正方形
-        .background(Color.black, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.15)))
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        CarLyricsText(line: line, size: settings.carFontSize,
+                      previous: settings.carShowPrev ? prev : nil, prevSize: settings.carPrevFontSize,
+                      next: settings.carShowNext ? next : nil, nextSize: settings.carNextFontSize)
+            .padding(10)
+            .frame(width: 170, height: 170) // CarPlay 小工具是正方形
+            .background(Color.black, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.15)))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
     }
 
     private func text(_ k: Int, _ fallback: String) -> String {

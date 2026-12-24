@@ -32,6 +32,16 @@ jobs:
       - name: Sync engine simulation
         run: Tests/run-simulation.sh
 
+      # 沒有 Mac：改版面時從 Artifacts 下載這張圖來看
+      - name: Render CarPlay layout
+        run: Tests/render-layout.sh layout.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: layout
+          path: layout.png
+          retention-days: 14
+
   build:
     runs-on: macos-15
     timeout-minutes: 30

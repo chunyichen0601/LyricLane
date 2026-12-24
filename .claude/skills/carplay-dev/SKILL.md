@@ -24,7 +24,7 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 6. **更新管線不能被一次卡住拖死。** `LiveActivityManager` 是「只送最新」的序列迴圈，加 1.5 秒逾時與 generation 計數。不要改回單純的 `sending` 旗標。
 7. **ContentState 要小（上限 4 KB，含 attributes）。** 不要塞整首歌詞或大圖；長字串截斷。
 8. **staleDate** = 下一句時間 + 10 秒（`staleDateForCurrentLine()`），暫停時 nil。App 死掉時畫面會很快顯示「已停止」。
-9. **CarPlay 版面走 `.small` family**：`.supplementalActivityFamilies([.small, .medium])` + `@Environment(\.activityFamily)`。CarPlay 上按鈕不能按，只放最重要的資訊；字放不下用 `minimumScaleFactor`，不要截斷本句。版面是三行：上一句（`prevLine`）／本句／下一句，字級 `carPrevFontSize`／`carFontSize`／`carNextFontSize` 與開關 `carShowPrev`／`carShowNext` 在 App ⚙️「CarPlay 歌詞外觀」，**同時套用到小工具**（`NowPlaying` 的同名 optional 欄位，舊資料用預設值）。上一句／下一句沒內容時放空白佔位，本句才不會上下跳。
+9. **CarPlay 版面走 `.small` family**：`.supplementalActivityFamilies([.small, .medium])` + `@Environment(\.activityFamily)`。CarPlay 上按鈕不能按，只放最重要的資訊；字放不下用 `minimumScaleFactor`，不要截斷本句。歌詞排版在 `Shared/CarLyricsText.swift`，**即時動態、小工具、設定頁的預覽共用**，改一次三邊都變：上一句／本句／下一句全部置中，上下兩塊一樣高，所以本句固定在正中間、換句時不會上下跳；字級 `carPrevFontSize`／`carFontSize`／`carNextFontSize` 與開關 `carShowPrev`／`carShowNext` 在 App ⚙️「CarPlay 歌詞外觀」，**同時套用到小工具**（`NowPlaying` 的同名 optional 欄位，舊資料用預設值）。沒有上一句／下一句時傳空字串（保留位置），`nil` 才是使用者關掉不顯示。
 10. **小工具的刷新次數最珍貴，不要浪費。** iOS 不是每次要求都照辦：1.0.28 的紀錄（451 次要求、約 115 次放行）像一個額度桶，最多存 2～3 次、約 5 分鐘補 1 次；沒額度時的要求會**排隊**，輪到才執行，讀的是**當下最新**的檔案。所以：
     - 資料一變就存檔（`WidgetSync.save`），但**小工具照它自己的時間表還是對的就不要求**。小工具每次重算會把「幾點顯示哪首」寫進 `widgetStatus-<kind>.json`，App 靠它推算畫面上是什麼。
     - 一次排好後面最多 3 首、最多 130 個時間點（一首平均 47 句，所以通常是後面 2 首左右）：每個都要預先算圖存檔，**整份超過 10 MiB 時 iOS 全部拒收、小工具變空白，App 不會知道**（別人量的：中型小工具一個約 40 KB）。加圖片、漸層或把上限調高之前先想到這個。真正換歌後停滿 8 秒、暫停滿 8 秒才要求；還沒播歌、停著的時候不要求。8 秒不要改短：重播 1.0.28 的聽歌順序，3 秒會從 84% 掉到 72%（連續跳歌時把額度用光，真正停下來的那首反而要排隊 5 分鐘）；15～30 秒也沒有更好。反過來只做「停 8 秒」、不做前兩點，幾乎沒效果。
@@ -53,14 +53,15 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
    ```bash
    docker run --rm -v "$PWD:/w" -w /w swift:6.2-noble Tests/run-rules.sh
    ```
-3. **推分支開 PR** → GitHub Actions（`.github/workflows/build.yml`，macOS runner + Xcode）跑規則測試、模擬（`Tests/run-simulation.sh`：真正的 SyncEngine＋假 Spotify＋假的 iOS 刷新額度，改到同步、保活、小工具時要一起更新）並編譯，但**不會發佈**。這就是「Xcode 檢查」。
+3. **改版面一定要看圖**：`Tests/render-layout.sh`（要 macOS）把真正的小工具三種樣式畫成一張圖。CI 每次都會畫，在 `test` 那個 job 的 Artifacts「layout」。即時動態只畫得到歌詞區，鎖定畫面和動態島畫不到。
+4. **推分支開 PR** → GitHub Actions（`.github/workflows/build.yml`，macOS runner + Xcode）跑規則測試、模擬（`Tests/run-simulation.sh`：真正的 SyncEngine＋假 Spotify＋假的 iOS 刷新額度，改到同步、保活、小工具時要一起更新）並編譯，但**不會發佈**。這就是「Xcode 檢查」。
    ⚠️ **不要在分支上手動觸發這個 workflow**（`workflow_dispatch`）：它會直接發佈成最新版，使用者的 SideStore 會更新到還沒確認的程式。等它綠燈：
    ```bash
    gh run list -R chunyichen0601/LyricLane -b <分支> -L 1
    ```
    （這個環境 gh 的 GraphQL 不能用，PR／合併都用 `gh api repos/...` REST。）
-4. **合併到 main** → Actions 編譯並發 Release＋`source.json` → 使用者在 SideStore 的 My Apps 更新。
-5. **實機驗證只能靠使用者開車測**。請他卡住時按一下 ↻（紀錄裡留記號），回家後 ⚙️ › 進階與診斷 › 匯出診斷紀錄。
+5. **合併到 main** → Actions 編譯並發 Release＋`source.json` → 使用者在 SideStore 的 My Apps 更新。
+6. **實機驗證只能靠使用者開車測**。請他卡住時按一下 ↻（紀錄裡留記號），回家後 ⚙️ › 進階與診斷 › 匯出診斷紀錄。
 
 ## 看診斷紀錄（`Shared/DiagLog.swift`）
 

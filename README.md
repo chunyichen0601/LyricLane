@@ -89,8 +89,9 @@ App/KeepAlive.swift             背景執行
 App/ContentView.swift           主畫面（含 CarPlay 字級預覽）
 App/LyricsIntents.swift         Siri／捷徑／CarPlay 自動化
 Shared/WidgetSchedule.swift     把這首＋後面幾首排成小工具的時間表
+Shared/CarLyricsText.swift      車上看的歌詞排版（即時動態、小工具、設定頁預覽共用）
 Widget/CarLyricsWidget.swift    CarPlay 小工具
 Widget/LyricsLiveActivity.swift 即時動態畫面（CarPlay／動態島／鎖定畫面）
-Tests/                          規則測試、同步引擎模擬
+Tests/                          規則測試、同步引擎模擬、版面預覽圖
 .github/workflows/build.yml     雲端編譯
 ```
