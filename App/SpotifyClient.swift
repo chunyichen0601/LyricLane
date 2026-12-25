@@ -8,7 +8,7 @@ struct PlaybackSnapshot: Equatable {
     let album: String
     let durationMs: Int
     let progressMs: Int
-    let isPlaying: Bool
+    var isPlaying: Bool
     /// 本機時間：progressMs 在這個時間點成立（已扣掉一半網路來回時間）
     let sampledAt: Date
     /// 這次取樣的來回時間（秒），診斷用
@@ -123,6 +123,64 @@ final class SpotifyClient {
         }
         .prefix(limit)
         .map { $0 }
+    }
+
+    /// 叫 Spotify 暫停、播放或跳下一首（要 Premium 和 user-modify-playback-state 權限）。回傳 nil = 收下了，
+    /// 但 currentlyPlaying() 要過一兩秒才會反映出來（見 PlaybackCommand）
+    func send(_ action: PlaybackAction) async -> PlaybackProblem? {
+        let problem = await request(action)
+        // 暫停沒幾秒，Spotify 就不把手機當成「使用中的裝置」（1.0.28 的紀錄是 3～9 秒），要指名才叫得動
+        guard problem == .noDevice, action != .pause, let device = await findDevice() else { return problem }
+        return await request(action, device: device)
+    }
+
+    private func request(_ action: PlaybackAction, device: String? = nil) async -> PlaybackProblem? {
+        let (method, path) = switch action {
+        case .pause: ("PUT", "pause")
+        case .play: ("PUT", "play")
+        case .next: ("POST", "next")
+        }
+        var url = URL(string: "https://api.spotify.com/v1/me/player/\(path)")!
+        if let device { url.append(queryItems: [.init(name: "device_id", value: device)]) }
+        for attempt in 1...2 {
+            do {
+                let token = try await auth.validToken()
+                var req = URLRequest(url: url)
+                req.httpMethod = method
+                req.httpBody = Data() // 沒有內容；明確給空的，才一定會帶 Content-Length: 0
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                let (data, resp) = try await session.data(for: req)
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 401 {
+                    auth.invalidate()
+                    if attempt == 1 { continue } // 通常只是 token 過期，換一個再送
+                }
+                let problem = PlaybackProblem.from(status: status, body: data)
+                if problem != nil {
+                    DiagLog.log("Spotify 沒收下 \(action.rawValue)：HTTP \(status) \(String(decoding: data.prefix(200), as: UTF8.self))")
+                }
+                return problem
+            } catch {
+                return auth.isLoggedIn ? .offline : .needsLogin
+            }
+        }
+        return .needsLogin
+    }
+
+    /// 沒有使用中的裝置時，要叫哪一台播
+    private func findDevice() async -> String? {
+        struct Devices: Decodable { let devices: [SpotifyDevice] }
+        guard let token = try? await auth.validToken() else { return nil }
+        var req = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/player/devices")!)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, _) = try? await session.data(for: req),
+              let devices = try? JSONDecoder().decode(Devices.self, from: data).devices else { return nil }
+        let target = SpotifyDevice.target(in: devices)
+        // 不記名稱：裡面常常有使用者的名字
+        DiagLog.log("沒有使用中的裝置。Spotify 看得到：\(devices.isEmpty ? "一台都沒有" : devices.map(\.type).joined(separator: "、"))"
+                    + (target == nil ? "" : "，指名叫它播"))
+        return target
     }
 
     private struct Queue: Decodable {

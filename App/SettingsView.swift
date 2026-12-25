@@ -172,6 +172,8 @@ struct SettingsView: View {
             Toggle("直連手機上的 Spotify（零延遲）", isOn: $settings.useAppRemote)
             if !auth.hasRemoteScope {
                 Button("重新登入以啟用直連") { auth.login() }
+            } else if !auth.hasControlScope {
+                Button("重新登入以啟用小工具的暫停、下一首") { auth.login() }
             }
             Button("登出", role: .destructive) { auth.logout() }
         } header: {
@@ -206,7 +208,7 @@ struct EnergySection: View {
             手機偏燙或開低耗電模式時會自動切到省電模式：歌詞照常逐句顯示，但更少連網路、不預抓下一首、\
             鎖定畫面不顯示進度條。歌唱到一半才跳歌時，歌詞最多約 30 秒才會換（一般模式約 15 秒）。
             手機過熱時歌詞會先暫停，降溫後自動恢復。
-            停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠；打開 App、再連一次 CarPlay，或按小工具的 ↻ 就會恢復。
+            停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠；打開 App、再連一次 CarPlay，或在車上點一下小工具就會恢復。
             """)
         }
     }

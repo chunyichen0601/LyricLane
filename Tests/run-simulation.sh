@@ -15,7 +15,7 @@ xcrun swiftc "${FLAGS[@]}" -parse-as-library -module-name Simulation -o "$OUT/si
   -Xlinker "$OUT/libUIKitStub.a" -Xlinker "$OUT/libWidgetKitStub.a" -Xlinker "$OUT/libActivityKitStub.a" \
   App/SyncEngine.swift App/LiveActivityManager.swift App/LyricsProvider.swift App/LyricsMatcher.swift \
   App/EnergyPolicy.swift App/EnergyMonitor.swift App/AppSettings.swift \
-  App/WidgetSync.swift App/WidgetPolicy.swift App/TripStats.swift \
+  App/WidgetSync.swift App/WidgetPolicy.swift App/TripStats.swift App/PlaybackCommand.swift \
   Shared/SharedStore.swift Shared/WidgetSchedule.swift Shared/DrawProbe.swift \
   Shared/DiagLog.swift Shared/LyricsActivityAttributes.swift \
   Tests/Simulation/Fakes.swift Tests/Simulation/Simulation.swift
@@ -26,7 +26,7 @@ run() {
   mkdir -p "$OUT/home-$1/Library/Caches"
   CFFIXED_USER_HOME="$OUT/home-$1" "$OUT/simulation" "$1" > "$OUT/$1.log" 2>&1
 }
-GROUPS_=(lyrics offline sleep widget)
+GROUPS_=(lyrics offline sleep widget buttons)
 PIDS=()
 for g in "${GROUPS_[@]}"; do run "$g" & PIDS+=($!); done
 for p in "${PIDS[@]}"; do wait "$p" || FAILED=1; done

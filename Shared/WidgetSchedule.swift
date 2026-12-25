@@ -20,6 +20,12 @@ struct NowPlaying: Codable, Equatable {
         var lines: [Line]
     }
 
+    /// 按了按鈕卻沒效果的原因，顯示到 until 為止
+    struct Notice: Codable, Equatable {
+        var text: String
+        var until: Date
+    }
+
     var title: String
     var artist: String
     var isPlaying: Bool
@@ -47,6 +53,7 @@ struct NowPlaying: Codable, Equatable {
     var upcoming: [Song]?
     /// 即時動態不見了（被滑掉或系統收掉）：小工具顯示「點一下重開」
     var activityLost: Bool?
+    var notice: Notice?
 
     var current: Song {
         Song(id: trackID ?? "", title: title, artist: artist, duration: duration, lines: lines)
@@ -116,6 +123,8 @@ struct WidgetSchedule: Equatable {
         var artist = ""
         /// 「等待下一首」之類的說明，用小一點的字
         var isNote = false
+        /// 按鈕沒效果的原因
+        var notice: String?
     }
 
     private(set) var slots: [Slot] = []
@@ -129,6 +138,7 @@ struct WidgetSchedule: Equatable {
     static let limit = 130
 
     init(_ np: NowPlaying, now: Date, limit: Int = Self.limit) {
+        defer { show(np.notice, now: now) }
         // 歌詞提早量 + CarPlay 額外提早
         let shift = np.offset + (np.lead ?? 0)
 
@@ -169,6 +179,17 @@ struct WidgetSchedule: Equatable {
         }
         // 排好的都唱完了：不要一直停在最後一句
         slots.append(Slot(date: max(now, start.addingTimeInterval(1)), line: "♪ 等待下一首", isNote: true))
+    }
+
+    /// 說明從現在顯示到 until。那時剛好沒有要換句的話，多排一個時間點把它拿掉
+    private mutating func show(_ notice: NowPlaying.Notice?, now: Date) {
+        guard let notice, notice.until > now, let last = slots.lastIndex(where: { $0.date < notice.until }) else { return }
+        if last + 1 == slots.count || slots[last + 1].date > notice.until {
+            var after = slots[last]
+            after.date = notice.until
+            slots.insert(after, at: last + 1)
+        }
+        for i in 0...last { slots[i].notice = notice.text }
     }
 
     private static func slot(_ song: NowPlaying.Song, at date: Date, position: Double, message: String) -> Slot {

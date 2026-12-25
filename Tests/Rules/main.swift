@@ -1,4 +1,4 @@
-// 純計算規則的測試：省電、小工具時間表、刷新時機、每趟統計、歌詞斷行。不需要 Xcode 或手機（Linux 也能跑）：
+// 純計算規則的測試：省電、小工具時間表、刷新時機、每趟統計、播放按鈕、歌詞斷行。不需要 Xcode 或手機（Linux 也能跑）：
 //   Tests/run-rules.sh
 import Foundation
 
@@ -108,9 +108,20 @@ check(line(WidgetSchedule(playing(song("A", 0)), now: at(0)), 5_000) == "A18", "
 var closed = playing(song("A", lines: 0), isPlaying: false); closed.message = "LyricLane 已關閉"
 check(WidgetSchedule(closed, now: at(0)).slots.map(\.line) == ["LyricLane 已關閉"], "關閉：顯示說明")
 
+// 按鈕沒效果的說明：顯示到 until（第 32 秒）為止
+func notices(_ np: NowPlaying, _ now: Double) -> [String] {
+    var np = np
+    np.notice = .init(text: "！", until: at(32))
+    let s = WidgetSchedule(np, now: at(now)).slots
+    return [now, 31, 33].map { t in (s.last { $0.date <= at(t) }.map { $0.line + ($0.notice ?? "") }) ?? "（沒有）" }
+}
+check(notices(abc, 25) == ["A1！", "A2！", "A2"], "播放中：換句後說明還在，時間到就消失")
+check(notices(playing(song("A"), isPlaying: false, paused: 35), 25) == ["A2！", "A2！", "A2"], "暫停：時間到也會消失")
+check(notices(abc, 40)[0] == "A3" && WidgetSchedule(abc, now: at(25)).slots.allSatisfy { $0.notice == nil }, "過期的、沒有說明的：不顯示")
+
 // 舊版存的檔案沒有新欄位，也要讀得到
 var old = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(abc)) as! [String: Any]
-for key in ["trackID", "upcoming", "activityLost"] { old[key] = nil }
+for key in ["trackID", "upcoming", "activityLost", "notice"] { old[key] = nil }
 check((try? JSONDecoder().decode(NowPlaying.self, from: JSONSerialization.data(withJSONObject: old)))?.lines.count == 19, "讀得到舊版存的資料")
 check(abc.isSame(as: { var x = abc; x.trackStart = at(0.1); return x }()) && !abc.isSame(as: { var x = abc; x.trackStart = at(0.4); return x }())
       && !abc.isSame(as: { var x = abc; x.upcoming = []; return x }()), "對時只差一點點：不用重寫檔案")
@@ -172,6 +183,41 @@ check(trip.playing == 50 && trip.percent(trip.widget) == 60 && trip.percent(trip
 trip.change(to: .init(playing: true), at: at(390))
 check(trip.playing == 50, "時間往回（新歌的起點比上次檢查早）不會重複計算")
 print(trip.summary)
+
+// MARK: 小工具上的 ⏸／▶／⏭
+func reply(_ status: Int, _ message: String = "", _ reason: String = "") -> PlaybackProblem? {
+    .from(status: status, body: Data(#"{"error":{"status":\#(status),"message":"\#(message)","reason":"\#(reason)"}}"#.utf8))
+}
+check(reply(204) == nil && PlaybackProblem.from(status: 200, body: Data()) == nil, "Spotify 收下了")
+check(reply(403, "Player command failed: Premium required", "PREMIUM_REQUIRED") == .needsPremium, "要 Premium")
+check(reply(403, "Insufficient client scope") == .needsLogin && reply(401, "Permissions missing") == .needsLogin, "沒有權限 → 重新登入")
+check(reply(403, "Player command failed: Restriction violated", "UNKNOWN") == .refused, "已經停了還叫它停")
+check(reply(404, "Player command failed: No active device found", "NO_ACTIVE_DEVICE") == .noDevice, "Spotify 沒在執行")
+check(reply(429) == .busy && PlaybackProblem.from(status: 502, body: Data("<html>".utf8)) == .other(502), "限流、伺服器錯誤")
+let problems: [PlaybackProblem] = [.needsLogin, .needsPremium, .noDevice, .noEffect, .refused, .busy, .offline, .other(500)]
+check([PlaybackAction.pause, .play, .next].allSatisfy { a in problems.allSatisfy { ($0.message(for: a) ?? "").count <= 20 } }, "說明都夠短，小工具放得下")
+
+func device(_ id: String?, _ type: String, active: Bool = false, restricted: Bool = false) -> SpotifyDevice {
+    .init(id: id, type: type, is_active: active, is_restricted: restricted)
+}
+check(SpotifyDevice.target(in: [device("pc", "Computer"), device("phone", "Smartphone")]) == "phone"
+      && SpotifyDevice.target(in: [device("phone", "Smartphone"), device("tv", "TV", active: true)]) == "tv", "叫不到使用中的裝置：指名叫手機；有一台正在用就用那台")
+check(SpotifyDevice.target(in: [device("pc", "Computer"), device(nil, "Smartphone"), device("x", "Smartphone", restricted: true)]) == nil, "沒有手機可以叫，也不會跑去叫電腦播")
+
+/// 在第 100 秒按下去（那時在播 A，唱到第 50 秒），t 秒後 Spotify 回報這個狀態
+func judge(_ action: PlaybackAction, _ id: String?, playing: Bool = true, position: Double, after t: Double, presses: Int = 1,
+           from old: String? = "A") -> PlaybackCommand.Verdict {
+    PlaybackCommand(action: action, trackID: old, position: 50, acceptedAt: at(100), presses: presses)
+        .judge(id, isPlaying: playing, position: position, at: at(100 + t))
+}
+check(judge(.pause, "A", position: 51, after: 1) == .stale && judge(.pause, "A", playing: false, position: 50, after: 1) == .settled, "⏸：還在播 = 舊的")
+check(judge(.play, "A", playing: false, position: 50, after: 1) == .stale && judge(.play, nil, playing: false, position: 0, after: 1) == .stale
+      && judge(.play, "A", position: 50, after: 1) == .settled, "▶：還停著、或說沒在播 = 舊的")
+check(judge(.next, "A", position: 51, after: 1) == .stale && judge(.next, nil, playing: false, position: 0, after: 1) == .stale
+      && judge(.next, "B", position: 1, after: 1) == .settled, "⏭：還是同一首 = 舊的")
+check(judge(.next, "A", position: 0.5, after: 1) == .settled, "⏭：單曲重複，同一首從頭播也算")
+check(judge(.next, "B", position: 1, after: 1, presses: 3) == .partly && judge(.next, "D", position: 1, after: 2, presses: 3) == .settled, "⏭ 連按：剛按完看到的可能是中間那首")
+check(judge(.next, "B", position: 1, after: 1, from: nil) == .partly, "⏭：不知道原本是哪首，也要多等一下")
 
 // MARK: 歌詞斷行
 var known: [String] = [] // 不用系統的斷詞，macOS 和 Linux 的結果才會一樣

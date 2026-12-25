@@ -12,7 +12,7 @@ import WidgetKit
 //
 // 三種樣式各是一個獨立的小工具，在「設定 › CarPlay › 小工具」裡挑：
 //   LyricLane 歌詞        純歌詞（上一句／本句／下一句）
-//   LyricLane 歌詞＋歌曲  底部顯示歌名與歌手
+//   LyricLane 歌詞＋歌曲  底部顯示歌名、歌手，還有暫停／播放、下一首按鈕
 //   LyricLane 歌詞＋快慢  底部有 🐢／🐇 微調按鈕
 
 enum CarLyricsStyle {
@@ -43,7 +43,7 @@ struct CarLyricsInfoWidget: Widget {
     var body: some WidgetConfiguration {
         makeConfiguration(kind: SharedStore.widgetKindInfo, style: .info,
                           name: "LyricLane 歌詞＋歌曲",
-                          description: "歌詞，底部顯示歌名、歌手和 ↻ 重新同步按鈕。")
+                          description: "歌詞，底部顯示歌名、歌手，還有暫停和下一首按鈕。")
     }
 }
 
@@ -70,8 +70,11 @@ struct CarLyricsEntry: TimelineEntry {
     var showPrev = true
     var showNext = true
     var offsetMs = 0
+    var isPlaying = true
     /// 即時動態不見了：提醒使用者點一下重開
     var asksToReopen = false
+    /// 按了按鈕卻沒效果的原因
+    var notice: String?
 
     init(date: Date, previous: String = "", line: String, next: String = "", title: String = "", artist: String = "",
          fontSize: Double) {
@@ -92,7 +95,9 @@ struct CarLyricsEntry: TimelineEntry {
         showPrev = np.carShowPrev ?? true
         showNext = np.carShowNext
         offsetMs = Int((np.offset * 1000).rounded())
+        isPlaying = np.isPlaying
         asksToReopen = np.activityLost ?? false
+        notice = slot.notice
     }
 }
 
@@ -163,15 +168,12 @@ struct CarLyricsView: View {
         CarLyricsText(line: entry.line, size: entry.fontSize,
                       previous: entry.showPrev ? entry.previous : nil, prevSize: entry.prevSize,
                       next: entry.showNext ? entry.next : nil, nextSize: entry.nextSize,
-                      notice: entry.asksToReopen ? "點一下重開即時動態" : nil)
+                      notice: entry.notice ?? (entry.asksToReopen ? "點一下重開即時動態" : nil), isWarning: entry.notice != nil)
             .invalidatableContent() // 按了按鈕、還沒更新完之前會變淡，知道有按到
     }
 
     private var infoBar: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "music.note")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Color(red: 0.12, green: 0.84, blue: 0.38))
+        HStack(spacing: 5) {
             // 歌名、歌手各一行：跟右邊的按鈕差不多高，幾乎不佔歌詞的空間
             VStack(alignment: .leading, spacing: 0) {
                 Text(entry.title)
@@ -186,17 +188,24 @@ struct CarLyricsView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            // ↻ 重新同步（交給主 App 執行）
-            Button(intent: ResyncIntent()) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 24)
-                    .background(.white.opacity(0.15), in: Capsule())
-            }
-            .buttonStyle(.plain)
+            Button(intent: PlayPauseIntent(play: !entry.isPlaying)) { controlIcon(entry.isPlaying ? "pause.fill" : "play.fill") }
+                .accessibilityLabel(entry.isPlaying ? "暫停" : "播放")
+            Button(intent: NextTrackIntent()) { controlIcon("forward.end.fill") }
+                .accessibilityLabel("下一首")
         }
+        .buttonStyle(.plain)
         .padding(.top, 2)
+        .invalidatableContent() // 等 Spotify 回應的這一兩秒會變淡，知道有按到
+    }
+
+    /// 開車時要好按，比字大一點
+    private func controlIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 32, height: 28)
+            .background(.white.opacity(0.15), in: Capsule())
+            .contentShape(Rectangle())
     }
 
     /// 🐢 延後 / 目前值 / 🐇 提早（按鈕交給主 App 執行，立刻生效）

@@ -5,26 +5,31 @@ import Foundation
 @MainActor
 final class FakeSpotify {
     static let shared = FakeSpotify()
-    var trackID = "spotify:track:one"
-    var isPlaying = false
+
+    struct State {
+        var trackID = "spotify:track:one"
+        var isPlaying = false
+        var anchorDate = Date()
+        var anchorPosition = 0.0
+        var position: Double { isPlaying ? anchorPosition + Date().timeIntervalSince(anchorDate) : anchorPosition }
+    }
+
+    private var state = State() { didSet { history.append((Date(), state)) } }
+    private var history: [(from: Date, state: State)] = [(.distantPast, State())]
     var requests = 0
     var online = true
     /// 播放佇列：唱完自動播下一首
     var queue: [String] = []
     var duration = 600.0
-    /// 目前這首真正開始的時間（播放中）
-    var startedAt: Date { anchorDate.addingTimeInterval(-anchorPosition) }
-    private var anchorDate = Date()
-    private var anchorPosition = 0.0
 
-    var position: Double { isPlaying ? anchorPosition + Date().timeIntervalSince(anchorDate) : anchorPosition }
+    var trackID: String { state.trackID }
+    var isPlaying: Bool { state.isPlaying }
+    var position: Double { state.position }
+    /// 目前這首真正開始的時間（播放中）
+    var startedAt: Date { state.anchorDate.addingTimeInterval(-state.anchorPosition) }
 
     func play(_ id: String? = nil, from: Double? = nil) {
-        let at = from ?? position
-        if let id { trackID = id }
-        anchorPosition = at
-        anchorDate = Date()
-        isPlaying = true
+        state = State(trackID: id ?? trackID, isPlaying: true, anchorPosition: from ?? position)
     }
 
     /// 跳到佇列的下一首
@@ -33,23 +38,53 @@ final class FakeSpotify {
     /// 唱完了就自動接下一首
     func advance() {
         while isPlaying, position >= duration, !queue.isEmpty {
-            let next = startedAt.addingTimeInterval(duration)
-            trackID = queue.removeFirst()
-            anchorPosition = 0
-            anchorDate = next
+            state = State(trackID: queue.removeFirst(), isPlaying: true, anchorDate: startedAt.addingTimeInterval(duration))
         }
     }
 
-    func pause() {
-        anchorPosition = position
-        isPlaying = false
+    func pause() { state = State(trackID: trackID, anchorPosition: position) }
+
+    // MARK: 網路
+
+    /// 網路回報慢幾秒：問到的是這麼久以前的狀態（真的 Spotify 按完按鈕後就是這樣）
+    var lag = 0.0
+    var reported: State { history.last { $0.from <= Date().addingTimeInterval(-lag) }!.state }
+    /// 收到過的指令；refusal = 接下來一律回這個錯誤
+    var commands: [PlaybackAction] = []
+    var refusal: PlaybackProblem?
+    /// 說好，但什麼都沒做（停太久，手機上的 Spotify 已經被 iOS 暫停）
+    var isAsleep = false
+    /// 收下 ▶ 之後多久才真的出聲
+    static let soundDelay = 0.3
+
+    func receive(_ action: PlaybackAction) -> PlaybackProblem? {
+        commands.append(action)
+        if let refusal { return refusal }
+        if isAsleep { return nil }
+        switch action {
+        case .pause where isPlaying: pause()
+        case .play where !isPlaying:
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(Self.soundDelay * 1e9))
+                play()
+            }
+        case .next where !queue.isEmpty: skip()
+        default: return .refused // 已經停了（在播了）、沒有下一首
+        }
+        return nil
+    }
+
+    func snapshot(_ s: State) -> PlaybackSnapshot { snapshot(s.trackID, at: s.position, playing: s.isPlaying) }
+    func snapshot(_ id: String, at position: Double = 0, playing: Bool = false) -> PlaybackSnapshot {
+        PlaybackSnapshot(trackID: id, title: String(id.split(separator: ":").last ?? ""), artist: "歌手", primaryArtist: "歌手", album: "",
+                         durationMs: Int(duration * 1000), progressMs: Int(position * 1000), isPlaying: playing, sampledAt: Date())
     }
 }
 
 struct PlaybackSnapshot: Equatable {
     let trackID, title, artist, primaryArtist, album: String
     let durationMs, progressMs: Int
-    let isPlaying: Bool
+    var isPlaying: Bool
     let sampledAt: Date
     var latency = 0.0
 }
@@ -66,20 +101,21 @@ final class SpotifyClient {
         try await Task.sleep(nanoseconds: 30_000_000)
         guard s.online else { throw URLError(.notConnectedToInternet) }
         s.advance()
-        return snapshot(s.trackID, at: s.position, playing: s.isPlaying)
+        return s.snapshot(s.reported)
     }
 
     func queue(limit: Int) async throws -> [PlaybackSnapshot] {
         let s = FakeSpotify.shared
         guard s.online else { throw URLError(.notConnectedToInternet) }
         s.advance()
-        return s.queue.prefix(limit).map { snapshot($0, at: 0, playing: false) }
+        return s.queue.prefix(limit).map { s.snapshot($0) }
     }
 
-    private func snapshot(_ id: String, at position: Double, playing: Bool) -> PlaybackSnapshot {
-        PlaybackSnapshot(trackID: id, title: String(id.split(separator: ":").last ?? ""), artist: "歌手", primaryArtist: "歌手", album: "",
-                         durationMs: Int(FakeSpotify.shared.duration * 1000), progressMs: Int(position * 1000),
-                         isPlaying: playing, sampledAt: Date())
+    func send(_ action: PlaybackAction) async -> PlaybackProblem? {
+        let s = FakeSpotify.shared
+        s.requests += 1
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        return s.online ? s.receive(action) : .offline
     }
 }
 
@@ -87,6 +123,7 @@ final class SpotifyClient {
 final class SpotifyAuth: ObservableObject {
     var isLoggedIn = true
     var hasRemoteScope = false
+    var hasControlScope = true
     var currentClientID = ""
     func validToken() async throws -> String { "" }
 }
@@ -97,17 +134,39 @@ final class SpotifyRemote {
     var status: Status = .idle
     var onSnapshot: (@MainActor (PlaybackSnapshot) -> Void)?
     var onStatusChange: (@MainActor (Status) -> Void)?
-    let isConnected = false
-    let isHealthy = false
-    func connect(clientID: String, token: String) {}
-    func disconnect() {}
+    /// 預設連不上（實際在背景也幾乎都連不上）
+    static var isAvailable = false
+    private(set) var isConnected = false
+    var isHealthy: Bool { isConnected }
+
+    func connect(clientID: String, token: String) {
+        guard Self.isAvailable, !isConnected else { return }
+        isConnected = true
+        push()
+    }
+
+    func disconnect() { isConnected = false }
     func resetBackoff() {}
+
+    func send(_ action: PlaybackAction) async -> Bool {
+        guard isConnected, FakeSpotify.shared.receive(action) == nil else { return false }
+        push() // 新的狀態比「收下了」還早到
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        return true
+    }
+
+    private func push() {
+        let s = FakeSpotify.shared
+        onSnapshot?(s.snapshot(s.trackID, at: s.position, playing: s.isPlaying))
+    }
 }
 
 @MainActor
 final class KeepAlive {
     static let shared = KeepAlive()
-    static var otherAudioPlaying: Bool { FakeSpotify.shared.isPlaying }
+    /// 聽不出別的 App 有沒有在出聲
+    static var isDeaf = false
+    static var otherAudioPlaying: Bool { !isDeaf && FakeSpotify.shared.isPlaying }
     static var isCarPlayRoute = false
     private(set) var isRunning = false
     func start() { isRunning = true }

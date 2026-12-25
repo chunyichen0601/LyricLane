@@ -22,13 +22,17 @@ enum AuthError: LocalizedError {
 final class SpotifyAuth: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     static let redirectURI = "dynlyrics://callback"
     /// app-remote-control：讓 App Remote 直接跟手機上的 Spotify App 溝通（零網路延遲）
-    private static let scopes = "user-read-currently-playing user-read-playback-state app-remote-control"
+    /// user-modify-playback-state：小工具上的 ⏸／▶／⏭
+    private static let scopes = "user-read-currently-playing user-read-playback-state app-remote-control user-modify-playback-state"
     private static let refreshKey = "refresh_token"
     private static let scopeKey = "grantedScopes"
 
-    /// 舊版登入沒有 app-remote-control 權限，需要重新登入一次
-    var hasRemoteScope: Bool {
-        (UserDefaults.standard.string(forKey: Self.scopeKey) ?? "").contains("app-remote-control")
+    // 舊版的登入沒有後來才加的權限，要重新登入一次（會一次拿齊）
+    var hasRemoteScope: Bool { isGranted("app-remote-control") }
+    var hasControlScope: Bool { isGranted("user-modify-playback-state") }
+
+    private func isGranted(_ scope: String) -> Bool {
+        (UserDefaults.standard.string(forKey: Self.scopeKey) ?? "").contains(scope)
     }
 
     var currentClientID: String { clientID }

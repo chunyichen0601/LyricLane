@@ -68,6 +68,7 @@
 | 換歌 | 在歌曲剩餘時間到的瞬間再問一次 Spotify，換歌幾乎同步 |
 | 換句時機 | 用精準計時器在**下一句的時間點**觸發，誤差約 5 ms |
 | 即時動態更新 | 在本機直接 `activity.update()`，不走推播，沒有推播次數限制或網路延遲 |
+| 小工具上的 ⏸／⏭ | 按下去就叫 Spotify 做，等新的狀態存好才更新小工具。Spotify 的網路回報會慢 0.5～1.5 秒，按完幾秒內收到的舊狀態不採用；▶ 等手機真的出聲，歌詞才接著走 |
 | 小工具刷新次數 | iOS 大約 5 分鐘才准刷新一次，所以一次排好這首＋後面 2～3 首的時間表，小工具自己換句、換歌；點一下歌詞會立刻更新，不受限制 |
 | 渲染與音訊延遲 | 即時動態提早 0.2 秒、CarPlay 小工具提早 0.5 秒送出；另有可調整的「歌詞時間」（預設 0） |
 
@@ -77,7 +78,8 @@
 project.yml                     XcodeGen 專案設定（雲端自動產生 .xcodeproj）
 App/SyncEngine.swift            同步引擎（核心）
 App/SpotifyAuth.swift           Spotify PKCE 登入
-App/SpotifyClient.swift         取得播放進度
+App/SpotifyClient.swift         取得播放進度、叫 Spotify 暫停／播放／下一首
+App/PlaybackCommand.swift       按鈕沒效果的原因、按完之後收到的是不是舊狀態
 App/LyricsProvider.swift        LRCLIB 歌詞＋LRC 解析＋快取
 App/EnergyPolicy.swift          省電規則（多久問一次、何時休眠）
 App/EnergyMonitor.swift         手機溫度監看＋耗電統計
@@ -89,6 +91,7 @@ App/KeepAlive.swift             背景執行
 App/ContentView.swift           主畫面（含 CarPlay 字級預覽）
 App/LyricsIntents.swift         Siri／捷徑／CarPlay 自動化
 Shared/WidgetSchedule.swift     把這首＋後面幾首排成小工具的時間表
+Shared/PlaybackIntents.swift    小工具上的 ⏸／▶／⏭ 按鈕
 Shared/CarLyricsText.swift      車上看的歌詞排版（即時動態、小工具、設定頁預覽共用）
 Shared/LyricsWrap.swift         歌詞在哪裡換行
 Widget/CarLyricsWidget.swift    CarPlay 小工具

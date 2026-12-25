@@ -83,6 +83,7 @@ enum SharedStore {
         np.lines = []
         np.upcoming = nil
         np.activityLost = nil
+        np.notice = nil
         np.message = message
         save(np)
     }
