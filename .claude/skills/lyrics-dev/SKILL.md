@@ -38,6 +38,14 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
 - 直連連續失敗 3 次後退避（30→60→…最多 300 秒，`failStreak`），回到前景或 ↻ 會重置。實測背景中可能整趟都連不上，每 13 秒重試只是耗電。
 - 不要用 `MPNowPlayingInfoCenter` 讀 Spotify，第三方讀不到。
 
+## 控制播放（小工具的 ⏸／▶／⏭，`SyncEngine.press`）
+
+- 直連著就用 `SpotifyRemote.send`，不然走 Web API（`SpotifyClient.send`）：`PUT /me/player/pause`、`PUT /me/player/play`（不帶內容 = 接著播）、`POST /me/player/next`，成功回 204。要 **Premium** 和 `user-modify-playback-state` 權限；1.0.51 以前的登入沒有，`hasControlScope` 是 false 時請使用者重新登入。各種錯誤代表什麼在 `PlaybackProblem.from`。
+- **暫停 3～9 秒後 Spotify 就不把手機當成「使用中的裝置」**（1.0.28 紀錄：`currently-playing` 變成 204），這時 `play` 會回 404。所以 404 時查 `/me/player/devices`，找到手機再帶 `device_id` 送一次（Home Assistant 也是這樣做）。停很久、Spotify 被 iOS 暫停的話叫不叫得醒，**還沒在實機確認過**，先看紀錄。
+- **收下 ≠ 已經反映**：之後 0.5～1.5 秒 `currently-playing` 還會回報舊狀態，有時更久。`PlaybackCommand.judge` 判斷回報跟上了沒，6 秒內跟按鈕矛盾的一律不用；連按 ⏭ 時最後一次按完 1.5 秒內看到的可能是中間那首。不擋的話歌詞會停了又走、跳回上一首。
+- **⏸ 收下就先停住，▶ 要等手機真的出聲**（`KeepAlive.otherAudioPlaying`，每 50 ms 看一次；聽不出來就等網路說在播）。不要用「Spotify 回應的時間」當起點：出聲比較晚，而位置只接受往前修正，歌詞會一直偏快；叫不動時歌詞還會在沒聲音的情況下自己跑。
+- 換過歌的第一筆回報就可以用，不用多等：1.0.28 紀錄裡 301 次網路換歌，事後需要修正的只有 4 次、最多 0.5 秒。
+
 ## 換句計時
 
 - 位置 = `anchorProgress + (now − anchorDate)`（播放中）。不要每句去問 Spotify。
@@ -74,6 +82,7 @@ Spotify Web API（/me/player/currently-playing）┴─▶ SyncEngine.ingest()
 ## 開發與驗證流程
 
 1. 開分支改程式；同步邏輯的關鍵事件加 `DiagLog.log(...)`（換歌、對時誤差、找不到歌詞、預抓結果都已有）。
+   改到按鈕、收狀態的邏輯：`Tests/run-simulation.sh` 的 `buttons` 組有慢半拍的假 Spotify（`FakeSpotify.lag`），要一起更新。
 2. 推分支開 PR → GitHub Actions 用雲端 Xcode 編譯（不發佈）。環境裡 gh GraphQL 不能用，用 `gh api repos/chunyichen0601/LyricLane/...`。
 3. 合併 main → Actions 發 Release → SideStore 更新。
 4. 請使用者實測：⚙️ › 進階與診斷 可看「上次對時誤差」「來回時間」「來源（直連／網路）」；有問題就匯出診斷紀錄。

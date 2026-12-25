@@ -173,13 +173,9 @@ struct NowPlayingView: View {
     private var bottomBar: some View {
         VStack(spacing: 10) {
             if !auth.hasRemoteScope {
-                Button { auth.login() } label: {
-                    Label("重新登入 Spotify，啟用零延遲直連", systemImage: "bolt.fill")
-                        .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .tint(.orange)
+                loginAgain("重新登入 Spotify，啟用零延遲直連", icon: "bolt.fill")
+            } else if !auth.hasControlScope {
+                loginAgain("重新登入 Spotify，啟用小工具的暫停、下一首", icon: "playpause.fill")
             }
 
             Button {
@@ -197,6 +193,16 @@ struct NowPlayingView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .background(.black.opacity(0.35)) // 不用毛玻璃材質：底下是漸層，看不出差別，GPU 卻要一直算模糊
+    }
+
+    private func loginAgain(_ title: String, icon: String) -> some View {
+        Button { auth.login() } label: {
+            Label(title, systemImage: icon)
+                .font(.footnote.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(.orange)
     }
 }
 

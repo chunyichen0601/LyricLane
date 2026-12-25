@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
 swiftc -swift-version 5 \
-  App/EnergyPolicy.swift App/SilentAudio.swift App/WidgetPolicy.swift App/TripStats.swift Shared/WidgetSchedule.swift \
-  Shared/LyricsWrap.swift \
+  App/EnergyPolicy.swift App/SilentAudio.swift App/WidgetPolicy.swift App/TripStats.swift App/PlaybackCommand.swift \
+  Shared/WidgetSchedule.swift Shared/LyricsWrap.swift \
   Tests/Rules/main.swift -o "$OUT/rules"
 "$OUT/rules"

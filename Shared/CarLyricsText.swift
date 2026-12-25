@@ -18,6 +18,8 @@ struct CarLyricsText: View {
     var nextSize: Double = 16
     /// 提醒，佔用上一句的位置
     var notice: String?
+    /// 提醒是壞消息（按鈕沒效果）：橘色驚嘆號
+    var isWarning = false
 
     var body: some View {
         let wrap = LyricsWrap(line, size: size)
@@ -41,9 +43,9 @@ struct CarLyricsText: View {
     @ViewBuilder
     private var above: some View {
         if let notice {
-            Label(notice, systemImage: "arrow.clockwise")
+            Label(notice, systemImage: isWarning ? "exclamationmark.triangle.fill" : "arrow.clockwise")
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color(red: 0.12, green: 0.84, blue: 0.38))
+                .foregroundStyle(isWarning ? .orange : Color(red: 0.12, green: 0.84, blue: 0.38))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         } else if let previous {

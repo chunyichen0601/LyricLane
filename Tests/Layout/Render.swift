@@ -14,6 +14,17 @@ struct ResyncIntent: AppIntent {
     static var title: LocalizedStringResource = "重新同步"
     func perform() async throws -> some IntentResult { .result() }
 }
+struct PlayPauseIntent: AppIntent {
+    static var title: LocalizedStringResource = "播放或暫停"
+    var play = false
+    init() {}
+    init(play: Bool) { self.play = play }
+    func perform() async throws -> some IntentResult { .result() }
+}
+struct NextTrackIntent: AppIntent {
+    static var title: LocalizedStringResource = "下一首"
+    func perform() async throws -> some IntentResult { .result() }
+}
 struct AdjustOffsetIntent: AppIntent {
     static var title: LocalizedStringResource = "微調"
     var delta = 0
@@ -45,12 +56,15 @@ struct Sample: Identifiable {
         Sample(id: "前奏", previous: "", line: "♪ 回家的路", next: "車窗外的燈一盞一盞往後退"),
     ]
 
-    func entry(_ size: Double = 26, _ prev: Double = 14, _ next: Double = 16, showPrev: Bool = true, lost: Bool = false) -> CarLyricsEntry {
+    func entry(_ size: Double = 26, _ prev: Double = 14, _ next: Double = 16, showPrev: Bool = true, lost: Bool = false,
+               playing: Bool = true, notice: String? = nil) -> CarLyricsEntry {
         var e = CarLyricsEntry(date: Date(), previous: previous, line: line, next: self.next, title: title, artist: artist, fontSize: size)
         e.prevSize = prev
         e.nextSize = next
         e.showPrev = showPrev
         e.asksToReopen = lost
+        e.isPlaying = playing
+        e.notice = notice
         return e
     }
 }
@@ -58,7 +72,8 @@ struct Sample: Identifiable {
 /// 一列一種句子，一欄一種畫面
 struct Sheet: View {
     private static let columns: [(name: String, width: Double)] = [
-        ("歌詞", 158), ("歌詞＋歌曲", 158), ("歌詞＋快慢", 158), ("即時動態不見了", 158), ("不顯示上一句", 158), ("字級 32/18/20", 158), ("字級最大 40/30/32", 158),
+        ("歌詞", 158), ("歌詞＋歌曲", 158), ("歌詞＋快慢", 158), ("即時動態不見了", 158), ("暫停中、按了沒效果", 158),
+        ("不顯示上一句", 158), ("字級 32/18/20", 158), ("字級最大 40/30/32", 158),
         // Apple 設計指南列的 CarPlay 即時動態大小
         ("即時動態 170×78", 170), ("即時動態 240×78", 240), ("即時動態 240×100", 240),
     ]
@@ -76,6 +91,7 @@ struct Sheet: View {
                     CarLyricsView(entry: s.entry(), style: .info).modifier(Tile())
                     CarLyricsView(entry: s.entry(), style: .adjust).modifier(Tile())
                     CarLyricsView(entry: s.entry(lost: true), style: .info).modifier(Tile())
+                    CarLyricsView(entry: s.entry(playing: false, notice: "先到 Spotify 按播放"), style: .info).modifier(Tile())
                     CarLyricsView(entry: s.entry(showPrev: false), style: .pure).modifier(Tile())
                     CarLyricsView(entry: s.entry(32, 18, 20), style: .pure).modifier(Tile())
                     CarLyricsView(entry: s.entry(40, 30, 32), style: .pure).modifier(Tile())

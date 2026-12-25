@@ -85,6 +85,33 @@ final class SpotifyRemote: NSObject {
         onStatusChange?(s)
     }
 
+    /// 直接叫手機上的 Spotify 做，馬上生效，新的狀態會自己推送過來。回傳 false = 沒送成，改走網路
+    func send(_ action: PlaybackAction) async -> Bool {
+        guard isHealthy, let player = appRemote?.playerAPI else { return false }
+        return await withCheckedContinuation { continuation in
+            var waiting = true
+            let finish: @MainActor (Bool) -> Void = { ok in
+                guard waiting else { return }
+                waiting = false
+                continuation.resume(returning: ok)
+            }
+            let callback: SPTAppRemoteCallback = { _, error in
+                let ok = error == nil
+                Task { @MainActor in finish(ok) }
+            }
+            switch action {
+            case .pause: player.pause(callback)
+            case .play: player.resume(callback)
+            case .next: player.skip(toNext: callback)
+            }
+            // 一直沒回應就當作送到了：再走一次網路的話，下一首可能會跳兩首
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                finish(true)
+            }
+        }
+    }
+
     /// 主動問一次目前狀態（本機 IPC，來回只要幾毫秒）
     private func requestState() {
         let t0 = Date()

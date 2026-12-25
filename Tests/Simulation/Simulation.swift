@@ -39,6 +39,7 @@ struct Simulation {
     }
 
     static let spotify = FakeSpotify.shared
+    static let auth = SpotifyAuth()
     static let app = UIApplication.shared
     static var thermal = ProcessInfo.ThermalState.nominal
 
@@ -57,14 +58,15 @@ struct Simulation {
         AppSettings.shared.autoLiveActivity = false
         PollPolicy.sleepDelay = 3
         PollPolicy.sleepDelayInCar = 6
-        let engine = SyncEngine(auth: SpotifyAuth())
+        let engine = SyncEngine(auth: auth)
 
         switch CommandLine.arguments.dropFirst().first {
         case "lyrics": try await lyrics(engine)
         case "offline": await offline(engine)
         case "sleep": await sleep(engine)
         case "widget": try await widget(engine)
-        default: print("用法：simulation lyrics|offline|sleep|widget"); exit(2)
+        case "buttons": try await buttons(engine)
+        default: print("用法：simulation lyrics|offline|sleep|widget|buttons"); exit(2)
         }
         if failures > 0 { print("\n--- 診斷紀錄（最後 60 行）---\n\(DiagLog.tail(60))\n") }
         print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
@@ -310,5 +312,160 @@ struct Simulation {
         let truth = 100 * right / max(1, samples)
         check(trip.map { abs($0.percent($0.widget) - truth) <= 8 && $0.percent($0.activity) >= 90 } == true, "小工具實際正確 \(truth)%，跟 App 自己算的差不多")
         check(DiagLog.tail(200).contains("📊 這趟"), "紀錄裡有這趟的統計")
+    }
+
+    // MARK: - 小工具上的 ⏸／▶／⏭
+
+    static func buttons(_ engine: SyncEngine) async throws {
+        let ios = WidgetCenter.shared
+        ios.onRecompute = { _ = SharedStore.makeTimeline(kind: $0, note: "模擬") }
+        ios.capacity = 0 // iOS 一次都不放行：小工具只能靠按按鈕更新
+        let songs = (1...9).map { "spotify:track:s\($0)" }
+        for id in songs { try cacheLyrics(id, prefix: "\(id.split(separator: ":").last!)-") }
+        spotify.queue = Array(songs.dropFirst())
+        spotify.lag = 1 // 按完按鈕後 1 秒內，網路上問到的還是舊狀態
+        app.applicationState = .background
+
+        /// 按下去，執行完 iOS 一定會重算小工具。回傳花了幾秒
+        func tap(_ button: PlaybackAction) async -> Double {
+            let t0 = Date()
+            if button == .next { await engine.nextFromWidget() } else { await engine.playPauseFromWidget(play: button == .play) }
+            ios.buttonPressed("CarLyricsInfo")
+            return Date().timeIntervalSince(t0)
+        }
+        var shown: WidgetStatus? { SharedStore.loadWidgetStatuses()["CarLyricsInfo"] }
+        /// 小工具上的說明（按鈕沒效果的原因）
+        var notice: String? { SharedStore.load().flatMap { WidgetSchedule($0, now: Date()).slots.first?.notice } }
+        /// 小工具上的歌詞差幾秒
+        var error: Double { shown?.segment(at: Date()).map { abs($0.songStart.timeIntervalSince(spotify.startedAt)) } ?? 99 }
+        /// 之後幾秒，App 有沒有被慢半拍的回報騙到（停了又走、走了又停）
+        func stays(playing: Bool, for seconds: Double) async -> Bool {
+            await until(seconds) { engine.track?.isPlaying != playing } == nil
+        }
+        /// App 被系統結束了，小工具照原本排好的繼續跑
+        func appKilled() {
+            engine.stop()
+            SharedStore.save(NowPlaying(title: "s1", artist: "歌手", isPlaying: true, lines: (0..<1000).map { .init(time: Double($0) * 0.5, text: "s1-\($0)") },
+                                        trackStart: spotify.startedAt, pausedPosition: 0, duration: 600, offset: 0,
+                                        carFontSize: 26, carShowNext: true, message: "", lead: 0.5, trackID: songs[0]))
+        }
+
+        print("19. App 被系統結束過、又沒網路：按 ⏭ 會說沒網路，原本的歌詞還在")
+        spotify.play(songs[0], from: 30)
+        appKilled()
+        spotify.online = false
+        var took = await tap(.next)
+        check(notice == "沒有網路，再按一次" && widgetIsRight(), String(format: "%.1f 秒後顯示「\(notice ?? "—")」", took))
+        await wait(6)
+        check(SharedStore.load()?.lines.count == 1000, "過幾秒歌詞也沒有被蓋掉")
+
+        print("20. App 被系統結束過、小工具還顯示在播，其實已經停了：按一下就接著播")
+        spotify.online = true
+        spotify.pause()
+        await wait(1.2)
+        appKilled()
+        spotify.commands = []
+        took = await tap(.pause)
+        check(spotify.commands == [.play] && spotify.isPlaying, String(format: "%.1f 秒：叫 Spotify 播放，不是照舊畫面叫它停", took))
+        check(engine.track?.title == "s1" && engine.lines.count == 1000 && error < 0.15, String(format: "小工具接著走，差 %.2f 秒", error))
+        AppSettings.shared.autoLiveActivity = true
+        await engine.refreshFromWidget()
+        let requests = ios.requests
+
+        print("21. ⏸：馬上停，不會被慢半拍的回報騙到又走起來")
+        await wait(2)
+        took = await tap(.pause)
+        check(took < 0.6 && !spotify.isPlaying && shown?.isPlaying == false, String(format: "%.1f 秒後小工具停住", took))
+        let live = await until(1) { Lyrics.activities.first?.content.state.isPlaying == false }
+        check(live != nil, "即時動態也停住")
+        let steady = await stays(playing: false, for: 4)
+        check(steady && abs(engine.position() - spotify.position) < 0.1, "之後 4 秒都停在同一句")
+
+        print("22. ▶：手機出聲才接著走，位置準")
+        took = await tap(.play)
+        check(took < 1 && spotify.isPlaying && shown?.isPlaying == true && error < 0.15, String(format: "%.1f 秒後接著走，差 %.2f 秒", took, error))
+        let steadyAgain = await stays(playing: true, for: 4)
+        check(steadyAgain, "之後 4 秒都沒有又停下來")
+
+        print("23. 車子震，⏸ 連按兩下：只算一次")
+        spotify.commands = []
+        let bounce = Task { @MainActor in await wait(0.2); _ = await tap(.pause) }
+        _ = await tap(.pause)
+        await bounce.value
+        await wait(0.5)
+        check(spotify.commands == [.pause] && !spotify.isPlaying && shown?.isPlaying == false, "停了，沒有又播起來")
+
+        print("24. ▶ 但手機上的 Spotify 叫不醒：說明原因，歌詞不會自己跑；馬上再按一次有用")
+        await wait(1.5)
+        spotify.isAsleep = true
+        took = await tap(.play)
+        check(notice == "先到 Spotify 按播放" && shown?.isPlaying == false && engine.track?.isPlaying == false,
+              String(format: "%.1f 秒後顯示「\(notice ?? "—")」", took))
+        spotify.isAsleep = false
+        KeepAlive.isDeaf = true // 順便測：聽不出有沒有聲音的話，等網路說在播
+        took = await tap(.play)
+        check(spotify.isPlaying && shown?.isPlaying == true && notice == nil && error < 0.15 && took < 3,
+              String(format: "再按一次，%.1f 秒後接著走，差 %.2f 秒", took, error))
+        KeepAlive.isDeaf = false
+
+        print("25. ⏭：等到換好歌、歌詞也有了才更新小工具")
+        await wait(2)
+        took = await tap(.next)
+        check(engine.track?.title == "s2" && widgetIsRight() && took < 3, String(format: "%.1f 秒後顯示 \(shownSong() ?? "—")，差 %.2f 秒", took, error))
+        check(SharedStore.load()?.lines.first?.text == "s2-0", "歌詞也是新的")
+        let back = await until(3) { engine.track?.title != "s2" }
+        check(back == nil, "之後沒有跳回上一首")
+
+        print("26. 剛在方向盤上按過暫停，App 和小工具都還以為在播：按一下是要播，不是再停一次")
+        await engine.refreshFromWidget() // 剛問過，接下來兩秒不會自己發現
+        spotify.pause()
+        await wait(1.1)
+        spotify.commands = []
+        let unaware = engine.track?.isPlaying == true
+        took = await tap(.pause)
+        check(unaware && spotify.commands == [.play] && spotify.isPlaying && error < 0.15, String(format: "%.1f 秒後接著走", took))
+        await wait(1)
+
+        print("27. ⏭ 連按三下：停在最後那首")
+        spotify.commands = []
+        let taps = (0..<3).map { n in Task { @MainActor in await wait(Double(n) * 0.3); return await tap(.next) } }
+        for t in taps { took = await t.value }
+        check(spotify.commands.count == 3 && engine.track?.title == "s5" && widgetIsRight(),
+              String(format: "小工具顯示 \(shownSong() ?? "—")，最後一下花了 %.1f 秒", took))
+
+        print("28. Spotify 說不行：小工具說明原因，歌詞照常，十秒後說明消失")
+        spotify.refusal = .refused
+        _ = await tap(.next)
+        check(notice == "現在不能跳歌" && widgetIsRight(), "顯示「\(notice ?? "—")」")
+        let slots = SharedStore.load().map { WidgetSchedule($0, now: Date()).slots } ?? []
+        check(slots.last { $0.date < Date().addingTimeInterval(11) }?.notice == nil && slots.count > 20, "時間表裡 10 秒後就沒有說明了")
+        spotify.refusal = nil
+
+        print("29. 登入時沒給控制播放的權限：請使用者重新登入，不亂送")
+        auth.hasControlScope = false
+        spotify.commands = []
+        _ = await tap(.pause)
+        check(spotify.commands.isEmpty && notice == "請打開 App 重新登入" && engine.track?.isPlaying == true, "顯示「\(notice ?? "—")」")
+        check(ios.requests == requests, "到這裡都只靠按鈕更新小工具，沒有用到 iOS 的額度（要求了 \(ios.requests - requests) 次）")
+
+        print("30. ⏭ Spotify 收下了，但一直沒說換成哪首：不假裝成功，原本的歌詞還在")
+        auth.hasControlScope = true
+        spotify.stuckAt = Date()
+        took = await tap(.next)
+        check(took < 6 && notice == "還不知道換成哪首" && shownSong() == "s5", String(format: "%.1f 秒後顯示「\(notice ?? "—")」", took))
+        spotify.stuckAt = nil
+        auth.hasControlScope = false
+
+        print("31. 直連：不用那個權限，也幾乎不用等")
+        SpotifyRemote.isAvailable = true
+        auth.hasRemoteScope = true
+        engine.appBecameActive()
+        app.applicationState = .background
+        _ = await until(3) { engine.isDirect }
+        took = await tap(.next)
+        check(engine.isDirect && took < 0.5 && engine.track?.title == "s7" && widgetIsRight(), String(format: "⏭ %.1f 秒後顯示 \(shownSong() ?? "—")", took))
+        took = await tap(.pause)
+        check(took < 0.5 && !spotify.isPlaying && shown?.isPlaying == false, String(format: "⏸ %.1f 秒", took))
+        engine.stopFromIntent()
     }
 }

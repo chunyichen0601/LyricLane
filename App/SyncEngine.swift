@@ -105,6 +105,15 @@ final class SyncEngine: ObservableObject {
     private var unsettledAt = Date.distantPast
     /// 上次收到播放狀態的時間。背景中隔一陣子才問一次，換歌一定是在這之後發生的
     private var lastSeenAt = Date.distantPast
+    /// 開始同步之後，Spotify 至少回答過一次了
+    private var hasAnswer = false
+
+    /// 剛用小工具的 ⏸／▶／⏭ 送出、Spotify 已經收下的指令
+    private var command: PlaybackCommand?
+    /// 上次按 ⏸／▶ 的時間，以及按鈕上畫的是不是 ▶
+    private var lastPlayPause: (play: Bool, at: Date)?
+    /// 按了沒效果的原因，在小工具上顯示幾秒
+    private var notice: NowPlaying.Notice?
     private var tripLoggedAt = Date.distantPast
 
     /// 即時動態提早送出的秒數。
@@ -129,8 +138,11 @@ final class SyncEngine: ObservableObject {
         self.auth = auth
         self.client = SpotifyClient(auth: auth)
         remote.onSnapshot = { [weak self] snap in
-            self?.ingest(snap, trusted: true)
-            self?.publish(\.status, snap.isPlaying ? "同步中" : "已暫停")
+            guard let self else { return }
+            self.hasAnswer = true
+            self.dropCommandIfDone(snap.trackID, isPlaying: snap.isPlaying, position: Double(snap.progressMs) / 1000)
+            self.ingest(snap, trusted: true)
+            self.publish(\.status, snap.isPlaying ? "同步中" : "已暫停")
         }
         remote.onStatusChange = { [weak self] _ in self?.updateSourceLabel() }
         activity.onEnded = { [weak self] summary in
@@ -207,6 +219,7 @@ final class SyncEngine: ObservableObject {
         errorStreak = 0
         lastOtherAudio = nil
         pollRequested = false
+        hasAnswer = false
         unsettledAt = Date()
         lastSeenAt = Date()
         if trip == nil {
@@ -243,6 +256,8 @@ final class SyncEngine: ObservableObject {
             updateKeepAlive()
             syncWidget()
             if playbackSeemsChanged() {
+                // 剛按 ⏸ 卻有聲音了、剛按 ▶ 卻沒聲音了：使用者又在別的地方按過，之後網路說的不是舊狀態
+                if command?.action == (playing ? .play : .pause) { command = nil }
                 boost()
                 break
             }
@@ -304,7 +319,7 @@ final class SyncEngine: ObservableObject {
     ///
     /// 以前只要打開過一次 App，就算沒在聽歌，定位＋無聲音訊＋每 5 秒的網路請求也會一直跑，
     /// 直到手動關掉（紀錄裡有打開 App 但沒播放、背景同步照樣啟動的情況）。
-    /// 休眠後要恢復：打開 App、再連一次 CarPlay（自動化），或按小工具的 ↻
+    /// 休眠後要恢復：打開 App、再連一次 CarPlay（自動化），或點一下小工具
     ///
     /// 回傳 false = 準備休眠的瞬間使用者剛好回來了，取消
     private func goToSleep(idleFor: Double) async -> Bool {
@@ -338,6 +353,8 @@ final class SyncEngine: ObservableObject {
         upcoming = []
         upcomingAfter = nil
         inCar = false
+        command = nil
+        notice = nil
         lineTimer?.cancel()
         lineTimer = nil
         remote.disconnect()
@@ -410,8 +427,7 @@ final class SyncEngine: ObservableObject {
         widget.hold()
         resync()
         while isResyncing { try? await Task.sleep(nanoseconds: 100_000_000) } // 最多 8 秒，見 resync()
-        widget.save(makeNowPlaying())
-        widget.hold()
+        saveForButton()
     }
 
     /// 在小工具上點歌詞：馬上問一次 Spotify；即時動態不見了就重開（按按鈕時 iOS 允許在背景開）。
@@ -431,8 +447,149 @@ final class SyncEngine: ObservableObject {
         while Date() < deadline, pollsDone == before || lyricsLoading {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        widget.save(makeNowPlaying())
+        saveForButton()
+    }
+
+    /// 小工具的按鈕執行完，iOS 保證馬上重算一次（不計次數）：返回之前先把最新的狀態存好
+    private func saveForButton() {
+        guard isRunning else { return } // 剛好被關掉了，留著「已關閉」的說明
         widget.hold()
+        if hasAnswer {
+            widget.save(makeNowPlaying())
+        } else if var np = SharedStore.load() {
+            // App 剛被按鈕叫起來又沒網路，什麼都還不知道：留著原本排好的歌詞
+            np.notice = notice
+            widget.save(np)
+        }
+    }
+
+    // MARK: - 小工具上的 ⏸／▶／⏭
+
+    /// - play: 按鈕上畫的是 ▶（true）還是 ⏸（false）
+    func playPauseFromWidget(play: Bool) async {
+        // 馬上又按了一次同一個按鈕：車子震、手抖，或畫面還沒更新。不要停了又播
+        if let last = lastPlayPause, last.play == play, Date().timeIntervalSince(last.at) < 2 { return }
+        lastPlayPause = (play, Date())
+        await press(play ? .play : .pause)
+    }
+
+    func nextFromWidget() async { await press(.next) }
+
+    /// 叫 Spotify 做事，等新的狀態存好才返回：暫停、播放通常不到一秒，下一首一兩秒，最多 6 秒
+    private func press(_ button: PlaybackAction) async {
+        guard auth.isLoggedIn else { return }
+        DiagLog.log("按了小工具的 \(button.rawValue)（\(deviceState)）")
+        let pressedAt = Date()
+        widget.hold()
+        idleSince = nil
+        // 小工具的畫面可能是舊的（例如剛在方向盤上按過暫停），該停還是該播以 App 知道的為準。
+        // App 剛被叫起來、太久沒問，或手機有沒有聲音跟我們以為的不一樣：先問清楚
+        if track == nil || Date().timeIntervalSince(lastSeenAt) > 60 || (button != .next && KeepAlive.otherAudioPlaying != playing) {
+            await askNow()
+        }
+        let action = button == .next || track == nil ? button : (playing ? .pause : .play)
+        let (oldTrack, oldPosition) = (track?.trackID, position())
+        let wasQuiet = !KeepAlive.otherAudioPlaying
+
+        var problem = hasAnswer ? await send(action) : .offline
+        let answeredAt = Date()
+        if problem == nil {
+            let pending = command.flatMap { $0.action == action && !$0.confirmed && !$0.isOver(at: answeredAt) ? $0 : nil }
+            command = PlaybackCommand(action: action, trackID: oldTrack, position: oldPosition,
+                                      acceptedAt: answeredAt, presses: (pending?.presses ?? 0) + 1)
+            // 直連的話，新的狀態可能比「收下了」還早到
+            if remote.isConnected { dropCommandIfDone(track?.trackID, isPlaying: playing, position: position()) }
+            if action == .pause { applyPlaying(false, at: answeredAt) } // 不等它回報，歌詞馬上停住
+        } else if problem == .noDevice {
+            idleStreak = max(idleStreak, 1) // 下次再說沒在播就是真的，不用連續兩次
+        }
+
+        let asked = pollsDone
+        Task { [weak self] in // 太快問只會問到舊的
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            self?.pollNow()
+        }
+        if !activity.isActive, wantsActivity || AppSettings.shared.autoLiveActivity { startActivity() }
+
+        // 等真的生效、歌詞也有了才更新小工具。
+        // Spotify 說現在不行的話，可能是我們知道的狀態不對：等重新問過一次
+        let mustAsk = problem == .refused || problem == .noDevice
+        let limit: Double = problem != nil || action == .pause ? 2
+            : (action == .play && track != nil ? 4 : PlaybackCommand.patience - 0.5) // 滿 patience 就不再記得這個指令，分不出有沒有成功
+        while Date() < answeredAt.addingTimeInterval(limit),
+              lyricsLoading || (problem == nil ? !hasEffect(action) : mustAsk && pollsDone == asked) {
+            // ▶：手機真的出聲，歌詞才開始走。用 Spotify 回應的時間猜的話歌詞會偏快，叫不動時還會在沒聲音的情況下一直跑
+            if problem == nil, action == .play, wasQuiet, KeepAlive.otherAudioPlaying { applyPlaying(true, at: Date()) }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if problem == nil, !hasEffect(action) { problem = .noEffect }
+
+        // 沒成功：小工具說明原因，可以馬上再按一次
+        notice = problem?.message(for: action).map { .init(text: $0, until: Date().addingTimeInterval(10)) }
+        if problem != nil { lastPlayPause = nil }
+        saveForButton()
+        let times = String(format: "Spotify %.1f 秒回應，共 %.1f 秒",
+                           answeredAt.timeIntervalSince(pressedAt), Date().timeIntervalSince(pressedAt))
+        DiagLog.log("\(action.rawValue) \(problem.map { "⚠️ 沒有成功（\($0)）" } ?? "成功")：\(times)")
+    }
+
+    /// 剛按的按鈕生效了沒
+    private func hasEffect(_ action: PlaybackAction) -> Bool {
+        switch action {
+        case .pause: return !playing
+        case .play: return playing
+        case .next: return command?.confirmed ?? true
+        }
+    }
+
+    /// 馬上問 Spotify 現在在播什麼，等到回答（最多 4 秒）
+    private func askNow() async {
+        let asked = pollsDone
+        if pollTask == nil { start() } else { pollNow() }
+        let deadline = Date().addingTimeInterval(4)
+        while Date() < deadline, pollsDone == asked { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    /// 直連著就直接叫手機上的 Spotify，不然走網路。回傳 nil = 收下了
+    private func send(_ action: PlaybackAction) async -> PlaybackProblem? {
+        if await remote.send(action) { return nil }
+        guard auth.hasControlScope else { return .needsLogin }
+        energy.networkRequests += 1
+        return await client.send(action)
+    }
+
+    /// 不等 Spotify 回報，現在就讓歌詞停住／接著走
+    private func applyPlaying(_ isPlaying: Bool, at date: Date) {
+        guard track != nil, playing != isPlaying else { return }
+        setAnchor(position(at: date), date, isPlaying)
+        track?.isPlaying = isPlaying
+        publish(\.status, isPlaying ? "同步中" : "已暫停")
+        unsettledAt = date
+        if isPlaying {
+            DiagLog.log("聽到手機出聲，歌詞接著走")
+            boost() // 多問幾次對準
+        }
+        reschedule()
+        updateTrip()
+    }
+
+    /// 網路回報的狀態，跟上剛才按的按鈕了沒。false = 還是舊的，不要用
+    private func hasCaughtUp(_ snap: PlaybackSnapshot?) -> Bool {
+        guard let c = command else { return true }
+        let now = Date()
+        guard !c.isOver(at: now) else {
+            if !c.confirmed { DiagLog.log("⚠️ 按了 \(c.action.rawValue)，但 \(Int(PlaybackCommand.patience)) 秒後 Spotify 還是說舊的狀態，以它為準") }
+            command = nil
+            return true
+        }
+        let verdict = c.judge(snap?.trackID, isPlaying: snap?.isPlaying ?? false, position: Double(snap?.progressMs ?? 0) / 1000, at: now)
+        if verdict == .settled { command?.confirmed = true }
+        return verdict != .stale
+    }
+
+    /// 直連回報的就是當下的狀態：跟上了就不用再防舊資料
+    private func dropCommandIfDone(_ id: String?, isPlaying: Bool, position: Double) {
+        if let c = command, c.judge(id, isPlaying: isPlaying, position: position, at: Date()) != .stale { command = nil }
     }
 
     /// 重新同步：歌詞卡住、不同步、抓錯歌詞時用。整套流程重來，不只是刷新畫面。
@@ -518,7 +675,7 @@ final class SyncEngine: ObservableObject {
 
     func settingsChanged() {
         reschedule()
-        guard isRunning else { return }
+        guard isRunning, hasAnswer else { return }
         let np = makeNowPlaying()
         widget.save(np)
         // 在背景改設定 = 按了小工具上的 🐢🐇，執行完 iOS 自己會重算
@@ -564,12 +721,15 @@ final class SyncEngine: ObservableObject {
             energy.networkRequests += 1
             let result = try await client.currentlyPlaying()
             errorStreak = 0
+            hasAnswer = true
+            guard hasCaughtUp(result) else { return command?.recheck ?? 1 }
             guard let snap = result else { return await handleIdle() }
             idleStreak = 0
             if remote.isConnected { return 5 } // 剛好連上了，以 App Remote 為準
             ingest(snap, trusted: false)
             publish(\.status, snap.isPlaying ? "同步中" : "已暫停")
             updateSourceLabel()
+            if let command, !command.confirmed { return command.recheck } // 剛按過按鈕，還沒完全跟上
             guard snap.isPlaying else { return await idleDelay() }
             idleSince = nil
             return PollPolicy.playing(
@@ -987,7 +1147,7 @@ final class SyncEngine: ObservableObject {
     /// 小工具：存最新的時間表，需要時才請 iOS 刷新；順便更新這趟的統計。
     /// 狀態一變就叫，之後每 5 秒的本機檢查也會叫（等 8 秒、等 iOS 的額度都靠它，不用另外設計時器）
     private func syncWidget() {
-        guard isRunning else { return }
+        guard isRunning, hasAnswer else { return } // 還沒問到之前不要蓋掉小工具原本排好的歌詞
         let np = makeNowPlaying()
         widget.save(np)
         widget.check(np, .init(changedAt: unsettledAt, pausedAt: pausedAt, preparingSince: aheadReady ? nil : trackChangedAt,
@@ -1018,7 +1178,8 @@ final class SyncEngine: ObservableObject {
             trackID: track?.trackID,
             // 手機燙時少排幾首：刷新一次要算圖的畫面比較少
             upcoming: Array(upcoming.prefix(energy.level == .normal ? Self.prefetchCount : 1)),
-            activityLost: activityLost
+            activityLost: activityLost,
+            notice: notice.flatMap { $0.until > Date() ? $0 : nil }
         )
     }
 
