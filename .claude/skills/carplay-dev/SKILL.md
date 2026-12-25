@@ -35,7 +35,7 @@ LyricLane **沒有 CarPlay App 畫面**（那要 Apple 核准的 `com.apple.deve
 11. **省電：每次即時動態更新，鎖定畫面、動態島、CarPlay 全部重畫。** 內容沒變就不要送：`makeState()` 的 `trackStart` 取整秒外再加 1.5 秒遲滯（直連每 10 秒對時不會讓它來回跳）；不要在 widget 的 body 裡做檔案 I/O 或網路（即時動態在自己的沙盒裡執行，檔案根本寫不出去；量「畫出來了沒」用 `DrawProbe`，走系統的 notify 狀態）。
 
 12. **小工具上的 ⏸／▶／⏭**（`Shared/PlaybackIntents.swift` → `SyncEngine.press`）。怎麼叫 Spotify、怎麼防舊狀態見 lyrics-dev「控制播放」，這裡是按鈕本身：
-    - 意圖宣告成 `LiveActivityIntent` 才會在主 App 執行（App 沒開著也會被叫起來）；用 `Button`，不用 `Toggle`（CarPlay 上沒把握）。
+    - 意圖宣告成 `LiveActivityIntent` 才會在主 App 執行（App 沒開著也會被叫起來）；用 `Button`，不用 `Toggle`（CarPlay 上沒把握）。看起來 32×28，按得到的範圍用內外一正一負的 `padding` 往外長到歌詞下緣和小工具邊緣（約 40×43，車子會晃）；改版面時兩邊要一起改。
     - 小工具的畫面可能是舊的，**該停還是該播以 App 知道的為準**，不是看按鈕畫什麼；手機有沒有聲音跟 App 以為的不一樣時，先問一次 Spotify 再決定。同一顆 2 秒內又按一次當作手抖（車子會震），但上次沒成功的話可以馬上再按。
     - 沒效果一定要說原因：`NowPlaying.notice`，橘色，佔上一句的位置，10 秒後自己消失（時間表裡多排一個時間點，不用刷新）。
     - App 剛被叫起來、還沒問到 Spotify 之前（`hasAnswer`），不要蓋掉小工具原本排好的歌詞。

@@ -48,7 +48,9 @@ final class FakeSpotify {
 
     /// 網路回報慢幾秒：問到的是這麼久以前的狀態（真的 Spotify 按完按鈕後就是這樣）
     var lag = 0.0
-    var reported: State { history.last { $0.from <= Date().addingTimeInterval(-lag) }!.state }
+    /// 回報卡住了：一直是這個時候的狀態
+    var stuckAt: Date?
+    var reported: State { history.last { $0.from <= stuckAt ?? Date().addingTimeInterval(-lag) }!.state }
     /// 收到過的指令；refusal = 接下來一律回這個錯誤
     var commands: [PlaybackAction] = []
     var refusal: PlaybackProblem?
@@ -130,8 +132,8 @@ final class SpotifyAuth: ObservableObject {
 
 @MainActor
 final class SpotifyRemote {
-    enum Status: Equatable { case idle, failed(String) }
-    var status: Status = .idle
+    enum Status: Equatable { case idle, connected, failed(String) }
+    private(set) var status: Status = .idle { didSet { onStatusChange?(status) } }
     var onSnapshot: (@MainActor (PlaybackSnapshot) -> Void)?
     var onStatusChange: (@MainActor (Status) -> Void)?
     /// 預設連不上（實際在背景也幾乎都連不上）
@@ -142,10 +144,14 @@ final class SpotifyRemote {
     func connect(clientID: String, token: String) {
         guard Self.isAvailable, !isConnected else { return }
         isConnected = true
+        status = .connected
         push()
     }
 
-    func disconnect() { isConnected = false }
+    func disconnect() {
+        isConnected = false
+        status = .idle
+    }
     func resetBackoff() {}
 
     func send(_ action: PlaybackAction) async -> Bool {

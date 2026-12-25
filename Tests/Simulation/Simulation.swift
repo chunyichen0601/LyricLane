@@ -448,17 +448,24 @@ struct Simulation {
         check(spotify.commands.isEmpty && notice == "請打開 App 重新登入" && engine.track?.isPlaying == true, "顯示「\(notice ?? "—")」")
         check(ios.requests == requests, "到這裡都只靠按鈕更新小工具，沒有用到 iOS 的額度（要求了 \(ios.requests - requests) 次）")
 
-        print("30. 直連：不用那個權限，也幾乎不用等")
+        print("30. ⏭ Spotify 收下了，但一直沒說換成哪首：不假裝成功，原本的歌詞還在")
+        auth.hasControlScope = true
+        spotify.stuckAt = Date()
+        took = await tap(.next)
+        check(took < 6 && notice == "還不知道換成哪首" && shownSong() == "s5", String(format: "%.1f 秒後顯示「\(notice ?? "—")」", took))
+        spotify.stuckAt = nil
+        auth.hasControlScope = false
+
+        print("31. 直連：不用那個權限，也幾乎不用等")
         SpotifyRemote.isAvailable = true
         auth.hasRemoteScope = true
         engine.appBecameActive()
         app.applicationState = .background
         _ = await until(3) { engine.isDirect }
         took = await tap(.next)
-        check(engine.isDirect && took < 0.5 && engine.track?.title == "s6" && widgetIsRight(), String(format: "⏭ %.1f 秒後顯示 \(shownSong() ?? "—")", took))
+        check(engine.isDirect && took < 0.5 && engine.track?.title == "s7" && widgetIsRight(), String(format: "⏭ %.1f 秒後顯示 \(shownSong() ?? "—")", took))
         took = await tap(.pause)
         check(took < 0.5 && !spotify.isPlaying && shown?.isPlaying == false, String(format: "⏸ %.1f 秒", took))
         engine.stopFromIntent()
     }
-
 }

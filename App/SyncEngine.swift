@@ -514,7 +514,8 @@ final class SyncEngine: ObservableObject {
         // 等真的生效、歌詞也有了才更新小工具。
         // Spotify 說現在不行的話，可能是我們知道的狀態不對：等重新問過一次
         let mustAsk = problem == .refused || problem == .noDevice
-        let limit: Double = problem != nil || action == .pause ? 2 : (action == .play && track != nil ? 4 : 6)
+        let limit: Double = problem != nil || action == .pause ? 2
+            : (action == .play && track != nil ? 4 : PlaybackCommand.patience - 0.5) // 滿 patience 就不再記得這個指令，分不出有沒有成功
         while Date() < answeredAt.addingTimeInterval(limit),
               lyricsLoading || (problem == nil ? !hasEffect(action) : mustAsk && pollsDone == asked) {
             // ▶：手機真的出聲，歌詞才開始走。用 Spotify 回應的時間猜的話歌詞會偏快，叫不動時還會在沒聲音的情況下一直跑

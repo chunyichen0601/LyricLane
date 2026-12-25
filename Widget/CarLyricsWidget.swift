@@ -188,24 +188,29 @@ struct CarLyricsView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(intent: PlayPauseIntent(play: !entry.isPlaying)) { controlIcon(entry.isPlaying ? "pause.fill" : "play.fill") }
-                .accessibilityLabel(entry.isPlaying ? "暫停" : "播放")
-            Button(intent: NextTrackIntent()) { controlIcon("forward.end.fill") }
-                .accessibilityLabel("下一首")
+            control(entry.isPlaying ? "pause.fill" : "play.fill", entry.isPlaying ? "暫停" : "播放",
+                    PlayPauseIntent(play: !entry.isPlaying))
+            control("forward.end.fill", "下一首", NextTrackIntent(), trailing: 10)
         }
         .buttonStyle(.plain)
         .padding(.top, 2)
         .invalidatableContent() // 等 Spotify 回應的這一兩秒會變淡，知道有按到
     }
 
-    /// 開車時要好按，比字大一點
-    private func controlIcon(_ name: String) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: 32, height: 28)
-            .background(.white.opacity(0.15), in: Capsule())
-            .contentShape(Rectangle())
+    /// 車子會晃，要好按：看起來是 32×28，按得到的範圍往外長到歌詞下緣、隔壁按鈕和小工具的邊緣（版面不變）
+    private func control(_ icon: String, _ name: String, _ intent: some AppIntent, trailing: Double = 2.5) -> some View {
+        let (top, leading, bottom) = (5.0, 2.5, 10.0)
+        return Button(intent: intent) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 28)
+                .background(.white.opacity(0.15), in: Capsule())
+                .padding(EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name)
+        .padding(EdgeInsets(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing))
     }
 
     /// 🐢 延後 / 目前值 / 🐇 提早（按鈕交給主 App 執行，立刻生效）
