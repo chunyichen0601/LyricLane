@@ -184,8 +184,10 @@ final class KeepAlive {
 @MainActor
 final class LocationKeepAlive {
     static let shared = LocationKeepAlive()
+    /// iOS 真的有給定位（預設沒有，跟從背景啟動、權限只有「使用 App 期間」一樣）
+    static var isGranted = false
     private(set) var isUpdating = false
-    let isConfirmed = false
+    var isConfirmed: Bool { isUpdating && Self.isGranted }
     func start() { isUpdating = true }
     func stop() { isUpdating = false }
     func ensureRunning() {}

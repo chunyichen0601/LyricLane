@@ -66,7 +66,10 @@ struct Simulation {
         case "sleep": await sleep(engine)
         case "widget": try await widget(engine)
         case "buttons": try await buttons(engine)
-        default: print("用法：simulation lyrics|offline|sleep|widget|buttons"); exit(2)
+        case "audio": try await audio(engine)
+        case "noaudio": try await noAudio(engine)
+        case "audiooff": try await audioOff(engine)
+        default: print("用法：simulation lyrics|offline|sleep|widget|buttons|audio|noaudio|audiooff"); exit(2)
         }
         if failures > 0 { print("\n--- 診斷紀錄（最後 60 行）---\n\(DiagLog.tail(60))\n") }
         print(failures == 0 ? "全部通過" : "\(failures) 項失敗")
@@ -466,6 +469,134 @@ struct Simulation {
         check(engine.isDirect && took < 0.5 && engine.track?.title == "s7" && widgetIsRight(), String(format: "⏭ %.1f 秒後顯示 \(shownSong() ?? "—")", took))
         took = await tap(.pause)
         check(took < 0.5 && !spotify.isPlaying && shown?.isPlaying == false, String(format: "⏸ %.1f 秒", took))
+        engine.stopFromIntent()
+    }
+
+    // MARK: - 車上的無聲音訊：換取小工具刷新不計額度
+
+    /// 定位正常、放了小工具、在車上開始播歌
+    static func startInCar(_ engine: SyncEngine) async throws {
+        let ios = WidgetCenter.shared
+        ios.onRecompute = { _ = SharedStore.makeTimeline(kind: $0, note: "模擬") }
+        ios.capacity = 3
+        let songs = (1...20).map { "spotify:track:s\($0)" }
+        for id in songs { try cacheLyrics(id, prefix: "\(id.split(separator: ":").last!)-") }
+        spotify.queue = Array(songs.dropFirst())
+        app.applicationState = .background
+        PollPolicy.sleepDelayInCar = 60
+        LocationKeepAlive.isGranted = true
+        // 以前就放了小工具，停在「已關閉」
+        SharedStore.save(NowPlaying(title: "", artist: "", isPlaying: false, lines: [], trackStart: Date(), pausedPosition: 0, duration: 0, offset: 0,
+                                    carFontSize: 26, carShowNext: true, message: "LyricLane 已關閉", lead: 0.5))
+        _ = SharedStore.makeTimeline(kind: "CarLyricsInfo", note: "模擬")
+        KeepAlive.isCarPlayRoute = true
+        spotify.play(songs[0], from: 0)
+        _ = engine.startFromIntent()
+    }
+
+    /// 跳到不在時間表裡的歌，等小工具跟上。回傳從換歌到小工具對了幾秒
+    static func skipAndWait(_ limit: Double = 14) async -> Double? {
+        spotify.queue.removeFirst(min(4, max(0, spotify.queue.count - 1)))
+        if spotify.queue.count < 2 { spotify.queue = (1...20).map { "spotify:track:s\($0)" }.filter { $0 != spotify.trackID } }
+        spotify.skip()
+        return await until(limit) { widgetIsRight() }
+    }
+
+    static func audio(_ engine: SyncEngine) async throws {
+        let audio = KeepAlive.shared
+        WidgetCenter.shared.isFree = { audio.isRunning } // Apple 文件說的那樣
+
+        print("32. 在車上播歌：定位已經在跑，也開著無聲音訊")
+        try await startInCar(engine)
+        let on = await until(8) { audio.isRunning && engine.track != nil }
+        check(on != nil && LocationKeepAlive.shared.isConfirmed, "兩個都開著")
+        check(!DiagLog.tail(50).contains("不開無聲音訊"), "一開始就開著，沒有關掉又打開")
+
+        print("33. 一直跳歌：額度早該用完了，還是每次都跟上；確認有用之後等的時間縮短")
+        _ = await until(12) { widgetIsRight() }
+        var waits: [Double] = []
+        for _ in 0..<5 { waits.append(await skipAndWait() ?? 99) }
+        check(waits.allSatisfy { $0 < 14 }, "跳了 \(waits.count) 次，等了 " + waits.map { String(format: "%.0f", $0) }.joined(separator: "、") + " 秒")
+        let proved = await until(7) { engine.carAudioVerdict == .works } // 本機檢查每 5 秒一次
+        check(proved != nil, "結論：有用")
+        let faster = await skipAndWait() ?? 99
+        check(faster < 8, String(format: "之後 %.1f 秒就跟上", faster))
+
+        engine.stopFromIntent()
+        check(!audio.isRunning && !LocationKeepAlive.shared.isUpdating, "下車全部關掉")
+    }
+
+    static func audioOff(_ engine: SyncEngine) async throws {
+        let audio = KeepAlive.shared
+        try await startInCar(engine)
+        _ = await until(12) { audio.isRunning && widgetIsRight() }
+
+        print("34. 暫停：等小工具停住了才關掉無聲音訊；繼續播又打開")
+        CarAudioPolicy.pauseGrace = 9
+        spotify.pause()
+        let still = await until(16) { SharedStore.loadWidgetStatuses()["CarLyricsInfo"]?.isPlaying == false }
+        check(still != nil, "小工具停住了")
+        let off = await until(12) { !audio.isRunning }
+        check(off != nil && LocationKeepAlive.shared.isUpdating && engine.isRunning, "無聲音訊關了，定位還在")
+        spotify.play()
+        let back = await until(12) { audio.isRunning }
+        check(back != nil, "繼續播就打開")
+
+        print("35. 手機偏燙：馬上關；降溫後先涼一陣子，不會立刻又打開")
+        thermal = .serious
+        EnergyMonitor.shared.refresh()
+        await wait(0.2)
+        check(!audio.isRunning, "關了")
+        thermal = .nominal
+        EnergyMonitor.shared.refresh()
+        await wait(7)
+        check(!audio.isRunning && engine.isRunning, "還沒打開，歌詞照常")
+        engine.stopFromIntent()
+    }
+
+    static func noAudio(_ engine: SyncEngine) async throws {
+        let ios = WidgetCenter.shared, audio = KeepAlive.shared
+        ReloadTrial.stuck = 2
+
+        print("36. iOS 不理無聲音訊，照樣計額度：試幾次就放棄，之後不再多耗電")
+        try await startInCar(engine)
+        _ = await until(8) { audio.isRunning && engine.track != nil }
+        ios.capacity = 0 // 用完了，每次都要排隊
+        var tries = 0
+        while engine.carAudioVerdict == .testing, tries < 5 {
+            tries += 1
+            let before = ios.requests
+            if tries > 1 { _ = await skipAndWait(0.1) }
+            _ = await until(14) { ios.requests > before }
+            await wait(6) // 本機檢查每 5 秒一次
+            ios.buttonPressed("CarLyricsInfo") // 排了好幾秒，終於輪到
+        }
+        check(engine.carAudioVerdict == .useless && tries == 3, "試了 \(tries) 次，結論：沒用")
+        let off = await until(8) { !audio.isRunning }
+        check(off != nil && LocationKeepAlive.shared.isUpdating && engine.isRunning, "無聲音訊關了，定位還在、歌詞照常")
+
+        print("37. 下一趟：記得沒用，不再試；在設定裡按「再試一次」才重來")
+        engine.stopFromIntent()
+        spotify.play()
+        _ = engine.startFromIntent()
+        await wait(7)
+        check(engine.isRunning && !audio.isRunning, "沒有打開")
+        engine.carAudioSettingChanged()
+        check(audio.isRunning && engine.carAudioVerdict == .testing, "再試一次")
+        AppSettings.shared.carAudio = false
+        engine.carAudioSettingChanged()
+        check(!audio.isRunning, "在設定裡關掉就關")
+        AppSettings.shared.carAudio = true
+
+        print("38. 沒接 CarPlay、或定位沒生效：跟以前一樣")
+        engine.stopFromIntent()
+        KeepAlive.isCarPlayRoute = false
+        engine.start()
+        await wait(3)
+        check(!audio.isRunning, "沒接 CarPlay：有定位就不開無聲音訊")
+        LocationKeepAlive.isGranted = false
+        let kept = await until(8) { audio.isRunning }
+        check(kept != nil, "定位沒生效：一定用無聲音訊撐著")
         engine.stopFromIntent()
     }
 }

@@ -153,12 +153,17 @@ struct SettingsView: View {
             } label: {
                 Label("CarPlay 自動開關", systemImage: "car.fill")
             }
+            NavigationLink {
+                AutoRefreshGuide()
+            } label: {
+                Label("每天自動續簽", systemImage: "arrow.triangle.2.circlepath")
+            }
             SiriTipView(intent: CarPlayArriveIntent())
             ShortcutsLink()
         } header: {
             Text("Siri 與捷徑")
         } footer: {
-            Text("設定一次，上車自動開歌詞與 Spotify，下車自動關閉 LyricLane。")
+            Text("設定一次，上車自動開歌詞與 Spotify，下車自動關閉 LyricLane。每天自動續簽，App 就不會 7 天後打不開。")
         }
     }
 
@@ -184,6 +189,7 @@ struct SettingsView: View {
 
 /// 溫度與省電
 struct EnergySection: View {
+    @EnvironmentObject private var engine: SyncEngine
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var energy = EnergyMonitor.shared
 
@@ -201,6 +207,17 @@ struct EnergySection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Toggle(isOn: $settings.carAudio) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("車上讓小工具更快換歌")
+                    Text(carAudioNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: settings.carAudio) { engine.carAudioSettingChanged() }
+            if settings.carAudio, engine.carAudioVerdict == .useless {
+                Button("再試一次") { engine.carAudioSettingChanged() }
+            }
         } header: {
             Text("省電與發熱")
         } footer: {
@@ -208,8 +225,19 @@ struct EnergySection: View {
             手機偏燙或開低耗電模式時會自動切到省電模式：歌詞照常逐句顯示，但更少連網路、不預抓下一首、\
             鎖定畫面不顯示進度條。歌唱到一半才跳歌時，歌詞最多約 30 秒才會換（一般模式約 15 秒）。
             手機過熱時歌詞會先暫停，降溫後自動恢復。
+            「車上讓小工具更快換歌」會在接著 CarPlay、有在播歌時多播一段聽不到的聲音，讓 iOS 不限制小工具刷新的次數，\
+            比較耗電。手機偏燙、或試了沒有比較快，就會自己關掉。\
+            已經打開 iPhone 的「WidgetKit 開發者模式」的話，不需要開這個。
             停止播放超過 5 分鐘（在車上 15 分鐘）會自動休眠；打開 App、再連一次 CarPlay，或在車上點一下小工具就會恢復。
             """)
+        }
+    }
+
+    private var carAudioNote: String {
+        switch engine.carAudioVerdict {
+        case .testing: "會自己試試看有沒有用"
+        case .works: "試過有用：換歌後約 4 秒就更新"
+        case .useless: "試過沒有比較快，已自動停用"
         }
     }
 }
@@ -224,18 +252,18 @@ struct CarPlayAutomationGuide: View {
             }
 
             Section {
-                step(1, "打開「捷徑」App，點下方「自動化」")
-                step(2, "點右上角 ＋，選「CarPlay」")
-                step(3, "勾「連線時」，選「立即執行」，點「下一步」")
-                step(4, "搜尋 LyricLane，選「上車：開始歌詞＋打開 Spotify」")
+                GuideStep(1, "打開「捷徑」App，點下方「自動化」")
+                GuideStep(2, "點右上角 ＋，選「CarPlay」")
+                GuideStep(3, "勾「連線時」，選「立即執行」，點「下一步」")
+                GuideStep(4, "搜尋 LyricLane，選「上車：開始歌詞＋打開 Spotify」")
             } header: {
                 Label("上車：自動開歌詞＋Spotify", systemImage: "car.fill")
             }
 
             Section {
-                step(1, "再點一次 ＋，選「CarPlay」")
-                step(2, "這次勾「中斷連線時」，選「立即執行」")
-                step(3, "搜尋 LyricLane，選「下車：關閉 LyricLane」")
+                GuideStep(1, "再點一次 ＋，選「CarPlay」")
+                GuideStep(2, "這次勾「中斷連線時」，選「立即執行」")
+                GuideStep(3, "搜尋 LyricLane，選「下車：關閉 LyricLane」")
             } header: {
                 Label("下車：自動關閉 LyricLane", systemImage: "parkingsign.circle.fill")
             } footer: {
@@ -252,17 +280,6 @@ struct CarPlayAutomationGuide: View {
         }
         .navigationTitle("CarPlay 自動開關")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func step(_ n: Int, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(n)")
-                .font(.caption.bold())
-                .frame(width: 22, height: 22)
-                .background(Theme.accent, in: Circle())
-                .foregroundStyle(.black)
-            Text(text)
-        }
     }
 }
 
