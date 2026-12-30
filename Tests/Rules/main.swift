@@ -169,6 +169,52 @@ func queued(_ requested: Double?, _ recomputed: Double?, _ t: Double, fg: Bool =
 check(!queued(nil, nil, 0) && queued(10, 5, 100) && !queued(10, 12, 100), "要求過、還沒重算 → 在排隊")
 check(!queued(10, 5, 371) && !queued(10, nil, 21, fg: true), "太久沒動靜（前景 10 秒、背景 6 分鐘）→ 再要求一次")
 
+check(WidgetPolicy.isSettled(now: at(4), changedAt: at(0), pausedAt: nil, preparingSince: nil, free: true)
+      && !WidgetPolicy.isSettled(now: at(3), changedAt: at(0), pausedAt: nil, preparingSince: nil, free: true), "確定不計額度：換歌 4 秒後就刷")
+check(!WidgetPolicy.isSettled(now: at(105), changedAt: at(0), pausedAt: at(100), preparingSince: nil, free: true), "不計額度時，暫停還是等 8 秒（大多很快又繼續播）")
+
+// MARK: 車上要不要開無聲音訊
+func whyOff(_ verdict: ReloadTrial.Verdict = .testing, enabled: Bool = true, widget: Bool = true,
+            car: Double = 0, playing: Double = 0, hot: Double = .infinity) -> CarAudioPolicy.Off? {
+    CarAudioPolicy.whyOff(enabled: enabled, usesWidget: widget, verdict: verdict, sinceCarPlay: car, sincePlaying: playing, sinceHot: hot)
+}
+check(whyOff() == nil && whyOff(.works) == nil, "在車上、在播、不燙 → 開")
+check(whyOff(enabled: false) == .disabled && whyOff(widget: false) == .noWidget && whyOff(.useless) == .useless, "設定關掉、沒放小工具、試過沒用 → 不開")
+check(whyOff(car: 20) == nil && whyOff(car: 31) == .notInCar, "離開 CarPlay 超過 30 秒 → 關")
+check(whyOff(playing: 59) == nil && whyOff(playing: 61) == .notPlaying, "暫停超過 1 分鐘 → 關")
+check(whyOff(hot: 0) == .hot && whyOff(hot: 299) == .hot && whyOff(hot: 301) == nil, "偏燙 → 馬上關，降溫 5 分鐘後才再開")
+
+// MARK: 無聲音訊有沒有用
+/// 每隔 gap 秒要求一次，iOS 都在 1 秒內重算
+func trial(_ times: Int, every gap: Double, audio: Bool = true) -> ReloadTrial {
+    var t = ReloadTrial()
+    for n in 0..<times { t.recomputed("a", after: 1, at: at(Double(n) * gap), withAudio: audio) }
+    return t
+}
+check(trial(5, every: 20).verdict == .testing && trial(6, every: 20).verdict == .works, "前 3 次本來就有額度，不算；再 3 次還是馬上重算 → 有用")
+check(trial(50, every: 320).verdict == .testing, "慢慢聽、額度一直夠用：看不出來，不下結論")
+check(trial(50, every: 20, audio: false).verdict == .testing, "無聲音訊沒開的不算")
+var twoKinds = ReloadTrial()
+for n in 0..<3 { for kind in ["a", "b"] { twoKinds.recomputed(kind, after: 1, at: at(Double(n) * 20), withAudio: true) } }
+check(twoKinds.proofs == 0, "兩種小工具各有各的額度")
+var slow = trial(3, every: 20)
+slow.recomputed("a", after: 290, at: at(400), withAudio: true)
+check(slow.proofs == 0, "排隊很久才重算，不是證據")
+slow.stalled(); slow.stalled()
+check(slow.verdict == .testing, "卡住兩次：再看看")
+var nextTrip = slow; nextTrip.beginTrip(); nextTrip.stalled()
+check(nextTrip.verdict == .testing, "換一趟重新數，偶爾卡一次不會累積成沒用")
+slow.stalled()
+check(slow.verdict == .useless, "連續卡住三次 → 沒用")
+slow.beginTrip()
+check(slow.verdict == .useless, "沒用的結論下一趟還記得")
+var worked = trial(6, every: 20)
+worked.stalled(); worked.stalled(); worked.beginTrip()
+check(worked.verdict == .works && worked.stalls == 0, "有用的結論下一趟也記得")
+for _ in 0..<3 { worked.stalled() }
+check(worked.verdict == .useless, "本來有用、後來連續卡住 → 改判沒用")
+check((try? JSONDecoder().decode(ReloadTrial.self, from: JSONEncoder().encode(trial(6, every: 20))))?.verdict == .works, "結論存得起來")
+
 // MARK: 每趟統計
 var trip = TripStats(at: at(0))
 trip.change(to: .init(playing: true, widget: false, activity: true), at: at(10)) // 0～10：還沒有歌

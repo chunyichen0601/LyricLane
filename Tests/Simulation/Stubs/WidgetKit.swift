@@ -14,6 +14,8 @@ public final class WidgetCenter {
     /// 數字是從 1.0.28 的紀錄擬合的（約 3 次、315 秒）；預設不限制
     public var capacity = Double.infinity { didSet { tokens = capacity } }
     public var refill = 315.0
+    /// 現在要求的話不計額度（Apple 說 App 有音訊工作階段時就是這樣）；預設一律要計
+    public var isFree: () -> Bool = { false }
     private var tokens = Double.infinity
     private var updatedAt = Date()
     private var queued = Set<String>()
@@ -37,7 +39,7 @@ public final class WidgetCenter {
     private func run(_ kind: String) {
         guard onRecompute != nil, kind == "CarLyricsInfo" else { return } // 假設使用者只放了這一個
         let now = Date()
-        if capacity.isFinite {
+        if capacity.isFinite, !isFree() {
             tokens = min(capacity, tokens + now.timeIntervalSince(updatedAt) / refill)
             updatedAt = now
             guard tokens >= 1 else {

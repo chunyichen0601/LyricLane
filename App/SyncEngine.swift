@@ -27,6 +27,8 @@ final class SyncEngine: ObservableObject {
     @Published private(set) var isDirect = false
     @Published private(set) var resyncPhase: ResyncPhase = .idle
     @Published private(set) var widgetReloads = 0
+    /// 車上開著無聲音訊，刷新小工具是不是真的比較快
+    @Published private(set) var carAudioVerdict = ReloadTrial.Verdict.testing
     /// 這一趟（開始同步到停止）與上一趟，車上看不看得到對的歌詞
     private(set) var trip: TripStats?
     private(set) var lastTrip = UserDefaults.standard.data(forKey: "lastTrip")
@@ -79,6 +81,10 @@ final class SyncEngine: ObservableObject {
     private var pausedAt: Date?
     /// 這次同步期間有沒有接過 CarPlay（在車上暫停久一點才休眠）
     private var inCar = false
+    /// 上次確認聲音從 CarPlay 出去、上次偏燙（或省電模式）的時間：決定車上要不要開無聲音訊
+    private var lastCarPlayAt = Date.distantPast
+    private var lastHotAt = Date.distantPast
+    private var carAudioState = ""
     /// 在這個時間之前問密一點（剛發現暫停、對時不準）
     private var boostUntil = Date.distantPast
     private var lastBoostAt = Date.distantPast
@@ -161,8 +167,14 @@ final class SyncEngine: ObservableObject {
             self?.trip?.requests += 1
         }
         widget.onRecompute = { [weak self] in self?.trip?.recomputes += 1 }
+        carAudioVerdict = widget.verdict
+        widget.onVerdict = { [weak self] in
+            guard let self else { return }
+            self.publish(\.carAudioVerdict, self.widget.verdict)
+        }
         energy.onLevelChange = { [weak self] _ in
             guard let self, self.isRunning else { return }
+            self.updateKeepAlive() // 開始燙了：車上的無聲音訊馬上關
             // 過熱 → 立刻停掉換句；降溫 → 立刻接回目前這句
             self.reschedule()
             self.pollNow()
@@ -218,6 +230,7 @@ final class SyncEngine: ObservableObject {
         idleStreak = 0
         errorStreak = 0
         lastOtherAudio = nil
+        pausedAt = Date() // 還不知道有沒有在播：無聲音訊先開著，不要剛開就關、播了又開
         pollRequested = false
         hasAnswer = false
         unsettledAt = Date()
@@ -225,6 +238,7 @@ final class SyncEngine: ObservableObject {
         if trip == nil {
             trip = TripStats(at: Date())
             tripLoggedAt = Date()
+            widget.beginTrip()
         }
         LocationKeepAlive.shared.start()
         updateKeepAlive()
@@ -296,23 +310,46 @@ final class SyncEngine: ObservableObject {
 
     // MARK: - 保活與休眠
 
-    /// 背景保活二選一，不要兩個一起開（省電、降溫）：
-    /// - 定位保活「確定在跑」（收到過位置）→ 關掉無聲音訊。即時動態在背景能更新靠的是定位，音訊只是白白讓 CPU 一直算靜音
+    /// 背景保活：
+    /// - 定位保活「確定在跑」（收到過位置）→ 即時動態在背景能更新靠的是它，不需要音訊。
+    ///   只有在車上播放時另外開著無聲音訊，換取小工具刷新不計額度（CarAudioPolicy 決定，燙了、沒用就關）
     /// - 其他情況（沒權限、關掉開關、從背景啟動但權限只有「使用 App 期間」）→ 用無聲音訊撐著，並由看門狗確認它還在
     ///
     /// 1.0.28 用的是「有呼叫開始定位」就關音訊：從 CarPlay 自動化（背景）啟動時，
     /// iOS 其實沒給定位，音訊又被關掉，App 幾十秒後就被暫停，歌詞卡住。
     private func updateKeepAlive() {
+        let audio = KeepAlive.shared
+        let off = whyNoCarAudio()
         if LocationKeepAlive.shared.isConfirmed {
-            if KeepAlive.shared.isRunning {
-                DiagLog.log("定位保活已在跑，關掉無聲音訊（省電）")
-                KeepAlive.shared.stop()
+            let state = off.map { "不開無聲音訊：\($0.rawValue)" } ?? "開著無聲音訊，讓小工具換歌快一點"
+            if state != carAudioState {
+                carAudioState = state
+                DiagLog.log("定位保活已在跑，\(state)")
             }
-        } else if KeepAlive.shared.isRunning {
-            KeepAlive.shared.ensureRunning()
-        } else {
-            KeepAlive.shared.start()
+            if off != nil {
+                audio.stop()
+                return
+            }
         }
+        if audio.isRunning { audio.ensureRunning() } else { audio.start() }
+    }
+
+    private func whyNoCarAudio() -> CarAudioPolicy.Off? {
+        let now = Date()
+        if KeepAlive.isCarPlayRoute { lastCarPlayAt = now }
+        if energy.level != .normal { lastHotAt = now }
+        return CarAudioPolicy.whyOff(
+            enabled: AppSettings.shared.carAudio, usesWidget: widget.isUsed, verdict: widget.verdict,
+            sinceCarPlay: now.timeIntervalSince(lastCarPlayAt),
+            sincePlaying: playing ? 0 : now.timeIntervalSince(pausedAt ?? .distantPast),
+            sinceHot: now.timeIntervalSince(lastHotAt)
+        )
+    }
+
+    /// 在設定裡切換、或按「再試一次」
+    func carAudioSettingChanged() {
+        if AppSettings.shared.carAudio { widget.retryTrial() }
+        if isRunning { updateKeepAlive() }
     }
 
     /// 一直沒在播放：關掉定位、音訊、輪詢，讓手機真的休息。
@@ -353,6 +390,8 @@ final class SyncEngine: ObservableObject {
         upcoming = []
         upcomingAfter = nil
         inCar = false
+        lastCarPlayAt = .distantPast
+        carAudioState = ""
         command = nil
         notice = nil
         lineTimer?.cancel()
@@ -410,6 +449,7 @@ final class SyncEngine: ObservableObject {
         guard auth.isLoggedIn else { return false }
         idleSince = nil // 剛上車：閒置時間重新算
         inCar = true
+        lastCarPlayAt = Date()
         if pollTask == nil { start() } else { pollNow() }
         if AppSettings.shared.autoLiveActivity || wantsActivity { startActivity() }
         // 小工具不在這裡刷：還不知道在播什麼，刷了只是浪費 iOS 給的次數，等歌停穩、歌詞齊了再刷
@@ -775,7 +815,7 @@ final class SyncEngine: ObservableObject {
         lastDiagSummaryAt = Date()
         if activityRunning { DiagLog.log(activity.diagSummary()) }
         energy.activityUpdates = activity.takeSentCount()
-        DiagLog.log(energy.summary())
+        DiagLog.log(energy.summary() + "，無聲音訊\(KeepAlive.shared.isRunning ? "開" : "關")")
         // App 可能在路上被系統結束，來不及寫這趟的總結：每 10 分鐘先寫一次
         if Date().timeIntervalSince(tripLoggedAt) > 600 { logTrip("📊 到目前為止") }
     }

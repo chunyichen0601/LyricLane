@@ -25,6 +25,8 @@ enum WidgetPolicy {
 
     /// 換歌、暫停後先停這麼久才要求刷新。重播的結果：3 秒 72%（跳歌時把額度用光）、8 秒 84%、15 秒 82%、30 秒 81%
     static let settle: Double = 8
+    /// 已經證實不計額度（ReloadTrial）時換歌後等這麼久：不怕用光，只要避開連續跳歌
+    static let settleWhenFree: Double = 4
     /// 歌詞與接下來幾首還沒準備好（網路慢）的話，從發現換歌起最多等這麼久
     static let prepareMax: Double = 12
     /// 要求之後這麼久都沒有重算，當作 iOS 漏掉了，再要求一次
@@ -54,8 +56,9 @@ enum WidgetPolicy {
     /// - changedAt: 真正換到這首歌（或開始同步、拖進度）的時間
     /// - pausedAt: 從什麼時候開始沒在播放；播放中是 nil
     /// - preparingSince: 從什麼時候開始準備歌詞與接下來幾首；準備好了是 nil
-    static func isSettled(now: Date, changedAt: Date, pausedAt: Date?, preparingSince: Date?) -> Bool {
-        guard now.timeIntervalSince(changedAt) >= settle else { return false }
+    /// - free: 現在刷新不計額度
+    static func isSettled(now: Date, changedAt: Date, pausedAt: Date?, preparingSince: Date?, free: Bool = false) -> Bool {
+        guard now.timeIntervalSince(changedAt) >= (free ? settleWhenFree : settle) else { return false }
         if let pausedAt { return now.timeIntervalSince(pausedAt) >= settle }
         guard let preparingSince else { return true }
         return now.timeIntervalSince(preparingSince) >= prepareMax

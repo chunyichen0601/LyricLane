@@ -57,8 +57,14 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(useLocationKeepAlive, forKey: "useLocationKeepAlive") }
     }
 
+    /// 在車上播放時也開著無聲音訊，換取小工具刷新不計額度（規則見 CarAudioPolicy）
+    @Published var carAudio: Bool {
+        didSet { UserDefaults.standard.set(carAudio, forKey: "carAudio") }
+    }
+
     private init() {
         let d = UserDefaults.standard
+        carAudio = d.object(forKey: "carAudio") as? Bool ?? true
         preferEnergySaving = d.bool(forKey: "preferEnergySaving")
         useLocationKeepAlive = d.object(forKey: "useLocationKeepAlive") as? Bool ?? true
         autoLiveActivity = d.object(forKey: "autoLiveActivity") as? Bool ?? false
